@@ -1,0 +1,50 @@
+import { TelegramClient } from "telegram";
+import { NewMessage } from "telegram/events";
+import { redisLocks } from "../../data/redis/locks";
+import { SpeedEngine } from "../../speed/engine";
+import {
+    dispatchUserCommand,
+    getIncomingHooks,
+    getOutgoingHooks
+} from "../router/commands";
+import { extractTelegramId, SessionIdentity } from "../types";
+
+export function attachUserClientEvents(
+    client: TelegramClient,
+    identity: SessionIdentity
+): void {
+    client.addEventHandler(async (event: any) => {
+        const receivedAtNs = SpeedEngine.telemetry.nowNs();
+        const message = event?.message;
+        if (!message) return;
+
+        const chatId = extractTelegramId(message.chatId || message.peerId) || "unknown";
+        const msgId = String(message.id || "");
+        if (msgId) {
+            const lockKey = `update:${identity.userId}:${chatId}:${msgId}`;
+            const acquired = await redisLocks.acquireLock(lockKey, 30);
+            if (!acquired) {
+                return;
+            }
+        }
+
+        if (message.out) {
+            for (const hook of getOutgoingHooks()) {
+                void hook(identity.userId, client, message).catch(() => {});
+            }
+
+            const rawText = String(message.text || message.message || "").trim();
+            if (rawText.startsWith(".")) {
+                await dispatchUserCommand(message, client, identity, receivedAtNs);
+            }
+            return;
+        }
+
+        const hooks = getIncomingHooks();
+        if (hooks.length > 0) {
+            await Promise.allSettled(
+                hooks.map((hook) => hook(identity.userId, client, message, identity))
+            );
+        }
+    }, new NewMessage({}));
+}

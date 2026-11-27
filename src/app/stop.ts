@@ -1,5 +1,7 @@
 import { logger } from "../core/logger";
 import { closeAllDatabases } from "../data";
+import { BotClient } from "../telegram/bot/client";
+import { UserAccounts } from "../telegram/user/accounts";
 import { stopHealthServer } from "./health";
 
 let isShuttingDown = false;
@@ -13,6 +15,8 @@ export async function stopApplication(signal: string, exitCode = 0): Promise<nev
     logger.info("shutdown", "teardown_started", { signal });
 
     try {
+        await BotClient.stop();
+        await UserAccounts.disconnectAll();
         await stopHealthServer();
         await closeAllDatabases();
         logger.info("shutdown", "teardown_complete");

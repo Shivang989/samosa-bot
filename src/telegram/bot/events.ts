@@ -1,0 +1,121 @@
+import { Api, TelegramClient } from "telegram";
+import { logger } from "../../core/logger";
+import { ButtonRouter } from "../router/buttons";
+import {
+    BotInputInterceptor,
+    BotMessageContext,
+    BotSlashHandler,
+    extractTelegramId
+} from "../types";
+
+class BotEventDispatcher {
+    private interceptors: BotInputInterceptor[] = [];
+    private dmCommands: Map<string, BotSlashHandler> = new Map();
+    private groupCommands: Map<string, BotSlashHandler> = new Map();
+
+    public registerInterceptor(interceptor: BotInputInterceptor): void {
+        this.interceptors.push(interceptor);
+    }
+
+    public registerDmCommand(command: string, handler: BotSlashHandler): void {
+        this.dmCommands.set(command.toLowerCase().replace(/^\//, ""), handler);
+    }
+
+    public registerGroupCommand(command: string, handler: BotSlashHandler): void {
+        this.groupCommands.set(command.toLowerCase().replace(/^\//, ""), handler);
+    }
+
+    public async handleMessageEvent(event: any, bot: TelegramClient): Promise<void> {
+        try {
+            const message = event?.message;
+            if (!message || message.out) return;
+
+            const rawText = String(message.text || message.message || "").trim();
+            if (!rawText) return;
+
+            const sender = typeof message.getSender === "function" ? await message.getSender().catch(() => null) : null;
+
+            const isPrivateChat = Boolean(
+                message.isPrivate ||
+                message.peerId?.className === "PeerUser" ||
+                message.peerId instanceof Api.PeerUser
+            );
+
+            const isGroupOrChannel =
+                !isPrivateChat &&
+                Boolean(
+                    message.isGroup ||
+                    message.isChannel ||
+                    message.peerId?.className === "PeerChat" ||
+                    message.peerId?.className === "PeerChannel"
+                );
+
+            const senderId = isGroupOrChannel
+                ? extractTelegramId(message.senderId) ||
+                  extractTelegramId(message.fromId) ||
+                  extractTelegramId(sender?.id)
+                : extractTelegramId(message.senderId) ||
+                  extractTelegramId(message.fromId) ||
+                  extractTelegramId(message.peerId) ||
+                  extractTelegramId(sender?.id);
+
+            if (!senderId) return;
+
+            const replyTarget =
+                (typeof event.getInputChat === "function" ? await event.getInputChat().catch(() => null) : null) ||
+                message.chatId ||
+                message.peerId ||
+                senderId;
+
+            const ctx: BotMessageContext = {
+                message,
+                bot,
+                senderId,
+                senderFirstName: String(sender?.firstName || "there"),
+                senderUsername: sender?.username ? String(sender.username) : undefined,
+                isPrivateChat,
+                isGroupOrChannel,
+                rawText,
+                replyTarget
+            };
+
+            const slashMatch = rawText.match(/^\/([a-zA-Z0-9_]+)(?:@\w+)?(?:\s+(.*))?$/s);
+
+            if (isGroupOrChannel) {
+                if (slashMatch) {
+                    const cmdName = slashMatch[1].toLowerCase();
+                    const argText = (slashMatch[2] || "").trim();
+                    const groupHandler = this.groupCommands.get(cmdName);
+                    if (groupHandler) {
+                        await groupHandler(ctx, argText);
+                    }
+                }
+                return;
+            }
+
+            if (slashMatch) {
+                const cmdName = slashMatch[1].toLowerCase();
+                const argText = (slashMatch[2] || "").trim();
+                const dmHandler = this.dmCommands.get(cmdName);
+                if (dmHandler) {
+                    await dmHandler(ctx, argText);
+                    return;
+                }
+            }
+
+            for (const interceptor of this.interceptors) {
+                const handled = await interceptor(ctx);
+                if (handled) return;
+            }
+        } catch (err: unknown) {
+            const message = err instanceof Error ? err.message : String(err);
+            logger.error("bot_events", "message_dispatch_error", { message });
+        }
+    }
+
+    public async handleCallbackEvent(event: any, bot: TelegramClient, botUsername: string): Promise<void> {
+        await ButtonRouter.route(event, bot, botUsername);
+    }
+}
+
+export const BotEvents = new BotEventDispatcher();
