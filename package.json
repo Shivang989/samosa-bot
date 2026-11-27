@@ -1,0 +1,24 @@
+{
+  "name": "samosa-bot",
+  "version": "1.0.0",
+  "description": "Modular, multi-user Telegram assistant and user-session automation platform",
+  "main": "dist/index.js",
+  "scripts": {
+    "typecheck": "tsc --noEmit",
+    "build": "rm -rf dist && tsc",
+    "test": "rm -rf .test-dist && tsc -p tsconfig.test.json && node --test .test-dist/tests/unit/*.test.js",
+    "start": "node --expose-gc dist/index.js"
+  },
+  "dependencies": {
+    "dotenv": "^16.4.5",
+    "mongodb": "^6.8.0",
+    "telegram": "^2.26.21"
+  },
+  "devDependencies": {
+    "@types/node": "^20.14.0",
+    "typescript": "^5.4.5"
+  },
+  "engines": {
+    "node": ">=18.0.0"
+  }
+}

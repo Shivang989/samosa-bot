@@ -1,0 +1,19 @@
+# Environment & Secrets
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+backup_sessions*.json
+backup_sessions*/
+credentials/
+dump/
+.pfp_cache/
+
+# Dependencies & Build Output
+node_modules/
+dist/
+.test-dist/
+npm-debug.log*
+yarn-debug.log*
+yarn-error.log*
