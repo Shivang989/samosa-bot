@@ -1,4 +1,5 @@
 import { logger } from "../core/logger";
+import { closeAllDatabases } from "../data";
 import { stopHealthServer } from "./health";
 
 let isShuttingDown = false;
@@ -13,6 +14,7 @@ export async function stopApplication(signal: string, exitCode = 0): Promise<nev
 
     try {
         await stopHealthServer();
+        await closeAllDatabases();
         logger.info("shutdown", "teardown_complete");
     } catch (err: unknown) {
         const message = err instanceof Error ? err.message : String(err);
