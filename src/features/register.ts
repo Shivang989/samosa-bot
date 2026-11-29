@@ -1,0 +1,42 @@
+import { BotEvents } from "../telegram/bot/events";
+import { registerCleanupCommands } from "./cleanup/delete";
+import { registerContactCommands } from "./contacts/quick-dm";
+import { registerLoginFlowHandlers } from "./login/flow";
+import { registerSessionManageHandlers } from "./login/manage";
+import { registerMediaFunCommands } from "./media/fun";
+import { registerMediaStickerCommands } from "./media/stickers";
+import { registerMenuHandlers } from "./menus/screens";
+import { registerStartHandlers } from "./menus/start";
+import { registerPresenceCommands } from "./presence/status";
+import { registerProfileCommands } from "./profile/clone";
+import { registerSupportHandlers } from "./support/feedback";
+import { registerSystemCommands } from "./system/info";
+import { registerVaultCommands } from "./vault/items";
+
+let registered = false;
+
+export function registerAllFeatures(): void {
+    if (registered) return;
+    registered = true;
+
+    // Batch 1: Diagnostics, Menus, Start, Login & Support
+    registerSystemCommands();
+    registerStartHandlers();
+    registerMenuHandlers();
+    registerLoginFlowHandlers();
+    registerSessionManageHandlers();
+    registerSupportHandlers();
+
+    // Batch 2: Cleanup, Presence, Profile Cloning, Contacts, Vault & Media/Stickers
+    registerCleanupCommands();
+    registerPresenceCommands();
+    registerProfileCommands();
+    registerContactCommands();
+    registerVaultCommands();
+    registerMediaStickerCommands();
+    registerMediaFunCommands();
+
+    BotEvents.registerDmCommand("cancel", async (ctx) => {
+        await ctx.bot.sendMessage(ctx.replyTarget, { message: "ℹ️ No active operation to cancel." });
+    });
+}

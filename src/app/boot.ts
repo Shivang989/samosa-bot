@@ -3,6 +3,7 @@ import { getDatabaseEndpoints } from "../config/databases";
 import { DependencyHealth } from "../core/common-types";
 import { logger } from "../core/logger";
 import { initializeDatabases, probeAllDatabases } from "../data";
+import { registerAllFeatures } from "../features/register";
 import { BotClient } from "../telegram/bot/client";
 import { UserAccounts } from "../telegram/user/accounts";
 import { setHealthProbe, startHealthServer } from "./health";
@@ -13,13 +14,11 @@ export async function bootApplication(): Promise<void> {
         ownerCount: ENV.OWNER_IDS.length
     });
 
+    registerAllFeatures();
+
     setHealthProbe(async (): Promise<DependencyHealth[]> => {
         const dbHealth = await probeAllDatabases();
-        return [
-            ...dbHealth,
-            BotClient.probeHealth(),
-            UserAccounts.probeHealth()
-        ];
+        return [...dbHealth, BotClient.probeHealth(), UserAccounts.probeHealth()];
     });
 
     await startHealthServer(ENV.PORT);
@@ -28,13 +27,6 @@ export async function bootApplication(): Promise<void> {
     const restoredSessions = await UserAccounts.restoreAllSessions();
     void BotClient.start();
 
-    const configured = getDatabaseEndpoints(ENV)
-        .filter((ep) => ep.configured)
-        .map((ep) => ep.name);
-
-    logger.info("boot", "runtime_operational", {
-        port: ENV.PORT,
-        configuredDatabases: configured,
-        restoredSessions
-    });
+    const configured = getDatabaseEndpoints(ENV).filter((ep) => ep.configured).map((ep) => ep.name);
+    logger.info("boot", "runtime_operational", { port: ENV.PORT, configuredDatabases: configured, restoredSessions });
 }
