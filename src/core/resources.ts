@@ -43,7 +43,7 @@ class LightweightResourceManager {
 
     private getMaxHeapMb(): number {
         const raw = Number(process.env.RESOURCE_MAX_HEAP_MB || "1024");
-        return Number.isFinite(raw) && raw >= 128 ? raw : 1024;
+        return Number.isFinite(raw) && raw >= 1 ? raw : 1024;
     }
 
     private getMaxEluThreshold(): number {
