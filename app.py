@@ -9,7 +9,35 @@ import shutil
 import subprocess
 import threading
 import time
+import platform
+import tarfile
 import urllib.request
+
+
+def ensure_node20() -> str:
+    local_bin = "/tmp/node20/bin"
+    if os.path.isdir(local_bin):
+        os.environ["PATH"] = f"{local_bin}:{os.environ.get('PATH', '')}"
+    node_path = shutil.which("node")
+    if node_path:
+        try:
+            ver = subprocess.check_output([node_path, "-v"], text=True, timeout=5).strip()
+            if int(ver.lstrip("v").split(".")[0]) >= 20:
+                return ver
+        except Exception:
+            pass
+    arch = "arm64" if platform.machine().lower() in ("aarch64", "arm64") else "x64"
+    url = f"https://nodejs.org/dist/v20.18.1/node-v20.18.1-linux-{arch}.tar.xz"
+    tgz = "/tmp/node20.tar.xz"
+    urllib.request.urlretrieve(url, tgz)
+    with tarfile.open(tgz, "r:xz") as tf:
+        tf.extractall("/tmp")
+    if os.path.exists("/tmp/node20"):
+        shutil.rmtree("/tmp/node20")
+    os.rename(f"/tmp/node-v20.18.1-linux-{arch}", "/tmp/node20")
+    os.environ["PATH"] = f"{local_bin}:{os.environ.get('PATH', '')}"
+    return subprocess.check_output([f"{local_bin}/node", "-v"], text=True, timeout=5).strip()
+
 import gradio as gr
 
 try:
@@ -77,16 +105,17 @@ class SamosaSupervisor:
         self.node_version = self._detect_node()
 
     def _detect_node(self) -> str:
-        if not shutil.which("node"):
-            return "not-installed"
         try:
-            return subprocess.check_output(["node", "-v"], text=True, timeout=5).strip()
-        except Exception:
+            return ensure_node20()
+        except Exception as exc:
+            print(f"[Node20 Setup Warning] {exc}", flush=True)
             return "unknown"
 
     def append_log(self, line: str) -> None:
         ts = datetime.now(IST_TZ).strftime("%H:%M:%S")
-        self.logs.append(f"[{ts}] {redact(line.rstrip())}")
+        entry = f"[{ts}] {redact(line.rstrip())}"
+        self.logs.append(entry)
+        print(entry, flush=True)
 
     def _reader_worker(self, pipe) -> None:
         try:
@@ -106,7 +135,7 @@ class SamosaSupervisor:
                 capture_output=True,
                 text=True,
                 timeout=timeout,
-                env={**os.environ, "PORT": INTERNAL_PORT},
+                env={**os.environ, "PORT": INTERNAL_PORT, "npm_config_cache": "/tmp/.npm", "HOME": "/tmp"},
             )
             combined = redact((res.stdout or "") + "\n" + (res.stderr or "")).strip()
             for ln in combined.splitlines()[-25:]:
