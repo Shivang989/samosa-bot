@@ -166,6 +166,15 @@ class SamosaSupervisor:
             if self.proc and self.proc.poll() is None:
                 return f"Already running (PID {self.proc.pid})"
             self.manual_stop = False
+            missing = [
+                k for k in ("API_ID", "API_HASH", "BOT_TOKEN", "ENCRYPTION_KEY", "OWNER_IDS", "MONGO_PRIMARY_URI")
+                if not (os.environ.get(k) or "").strip()
+            ]
+            if missing:
+                msg = f"Missing Space Secrets: {', '.join(missing)}"
+                self.last_build_status = msg
+                self.append_log(f"⚠️ {msg} — Add them in Space Settings -> Variables and secrets.")
+                return msg
             if not self.ensure_built():
                 return f"Cannot start: {self.last_build_status}"
             env = {**os.environ, "PORT": INTERNAL_PORT, "NODE_ENV": "production"}
@@ -279,8 +288,19 @@ def render_kpi_cards(snap: dict) -> str:
         pills.append(f"<span style='background:{bg};color:#fff;padding:3px 9px;border-radius:12px;font-size:12px;margin-right:6px'>{icon} {name}</span>")
     pills_html = "".join(pills) if pills else "<span style='opacity:0.75;font-size:12px'>Awaiting /readyz probe...</span>"
 
+    missing = [
+        k for k in ("API_ID", "API_HASH", "BOT_TOKEN", "ENCRYPTION_KEY", "OWNER_IDS", "MONGO_PRIMARY_URI")
+        if not (os.environ.get(k) or "").strip()
+    ]
+    alert_html = (
+        f"<div style='background:#7f1d1d;color:#fff;padding:10px 14px;border-radius:8px;margin-bottom:8px;font-size:13px'>"
+        f"<b>⚠️ Action Required:</b> Add missing Secrets in Space Settings → Variables and secrets: "
+        f"<code>{html.escape(', '.join(missing))}</code></div>"
+        if missing else ""
+    )
     card = "border:1px solid rgba(128,128,128,0.28);border-radius:10px;padding:12px;background:rgba(128,128,128,0.06)"
     return f"""
+    {alert_html}
     <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(175px,1fr));gap:10px;margin:6px 0 10px 0">
       <div style="{card}"><div style="font-size:12px;opacity:0.75">RUNTIME STATUS</div><div style="font-size:18px;font-weight:700;color:{color}">{state}</div><div style="font-size:12px;opacity:0.8">PID: {snap['pid'] or '—'} | {snap['node']}</div></div>
       <div style="{card}"><div style="font-size:12px;opacity:0.75">NODE RUNTIME UPTIME</div><div style="font-size:18px;font-weight:700">{snap['runtime_uptime']}</div><div style="font-size:11px;opacity:0.75">Started: {snap['started_at'] or '—'}</div></div>
