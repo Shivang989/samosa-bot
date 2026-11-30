@@ -10,7 +10,21 @@ import time
 import urllib.request
 import gradio as gr
 
-INTERNAL_PORT = "7861"
+try:
+    import spaces  # type: ignore
+    HAS_SPACES = True
+except Exception:
+    spaces = None
+    HAS_SPACES = False
+
+
+def _optional_gpu(fn):
+    if HAS_SPACES and hasattr(spaces, "GPU"):
+        return spaces.GPU(duration=15)(fn)
+    return fn
+
+
+INTERNAL_PORT = "7862"
 HEALTH_BASE = f"http://127.0.0.1:{INTERNAL_PORT}"
 
 SECRET_PATTERNS = [
@@ -173,6 +187,24 @@ def is_authorized(passcode: str) -> bool:
     return (passcode or "").strip() == expected
 
 
+@_optional_gpu
+def ui_device_probe() -> str:
+    info = {
+        "runtime_mode": "CPU-Only Node.js + Optional ZeroGPU Probe",
+        "spaces_detected": HAS_SPACES,
+        "cuda_available": False,
+        "device": "CPU",
+    }
+    try:
+        import torch  # type: ignore
+        info["cuda_available"] = bool(torch.cuda.is_available())
+        if info["cuda_available"]:
+            info["device"] = torch.cuda.get_device_name(0)
+    except Exception:
+        pass
+    return json.dumps(info, indent=2)
+
+
 def ui_refresh_status() -> tuple[str, str]:
     snap = supervisor.status_snapshot()
     badge = (
@@ -274,8 +306,11 @@ with gr.Blocks(title="Samosa Bot — Control Center") as demo:
             btn_restart = gr.Button("🔁 Restart Runtime")
             btn_stop = gr.Button("⏹️ Stop Runtime", variant="stop")
         health_json = gr.Code(label="Live Runtime, Database & Health Diagnostics", language="json")
+        btn_probe = gr.Button("🖥️ Optional Compute / ZeroGPU Probe")
+        probe_out = gr.Code(label="Compute Environment", language="json")
 
         btn_refresh.click(ui_refresh_status, outputs=[status_md, health_json])
+        btn_probe.click(ui_device_probe, outputs=[probe_out])
         btn_start.click(lambda p: ui_control_action("start", p), inputs=[passcode_box], outputs=[action_feedback, status_md, health_json])
         btn_restart.click(lambda p: ui_control_action("restart", p), inputs=[passcode_box], outputs=[action_feedback, status_md, health_json])
         btn_stop.click(lambda p: ui_control_action("stop", p), inputs=[passcode_box], outputs=[action_feedback, status_md, health_json])
