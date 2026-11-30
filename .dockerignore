@@ -8,6 +8,8 @@ dist
 !.env.example
 *.log
 *.txt
+!requirements.txt
+!packages.txt
 .pfp_cache
 tests
 tsconfig.test.json
