@@ -3,7 +3,9 @@ import { getDatabaseEndpoints } from "../config/databases";
 import { DependencyHealth } from "../core/common-types";
 import { logger } from "../core/logger";
 import { initializeDatabases, probeAllDatabases } from "../data";
+import { Archiver } from "../features/archive/watcher";
 import { registerAllFeatures } from "../features/register";
+import { startTaskWorker } from "../features/tasks/worker";
 import { BotClient } from "../telegram/bot/client";
 import { UserAccounts } from "../telegram/user/accounts";
 import { setHealthProbe, startHealthServer } from "./health";
@@ -23,8 +25,10 @@ export async function bootApplication(): Promise<void> {
 
     await startHealthServer(ENV.PORT);
     await initializeDatabases();
+    await Archiver.initWatchers();
 
     const restoredSessions = await UserAccounts.restoreAllSessions();
+    startTaskWorker();
     void BotClient.start();
 
     const configured = getDatabaseEndpoints(ENV).filter((ep) => ep.configured).map((ep) => ep.name);
