@@ -1,20 +1,27 @@
 ---
-title: Samosa
+title: Samosa Bot
 emoji: 🥟
 colorFrom: yellow
-colorTo: green
+colorTo: orange
 sdk: docker
 app_port: 7860
 pinned: false
 ---
 
-# Samosa (`samosa-bot`)
+# Samosa Bot
 
-Modular, multi-user Telegram assistant and user-session automation platform built with TypeScript, GramJS, PostgreSQL, MongoDB, and Redis.
+Modular, multi-user Telegram userbot and onboarding bot runtime built with TypeScript, GramJS, MongoDB, PostgreSQL, and `SpeedEngine`.
 
-## Scripts
+## Hugging Face Space Configuration
 
-- `npm run typecheck` — Run strict TypeScript type checking
-- `npm test` — Run unit and integration test suites
-- `npm run build` — Compile clean TypeScript output into `dist/`
-- `npm start` — Start the Samosa runtime
+1. Set the Space SDK to **Docker** (`app_port: 7860`).
+2. Add the following repository **Secrets** in Space Settings:
+   - `API_ID`
+   - `API_HASH`
+   - `BOT_TOKEN`
+   - `ENCRYPTION_KEY` (minimum 16 characters; 64-char hex recommended)
+   - `OWNER_IDS` (comma-separated Telegram numeric user IDs)
+   - `MONGO_PRIMARY_URI`
+   - `POSTGRES_PRIMARY_URI` (optional if running Mongo-only)
+   - `GEMINI_API_KEY` (optional; enables `.assist` and agent tools)
+3. The container exposes `/healthz` and `/readyz` on port `7860` as a non-root `node` user.

@@ -1,0 +1,13 @@
+node_modules
+dist
+.test-dist
+.git
+.gitignore
+.env
+.env.*
+!.env.example
+*.log
+*.txt
+.pfp_cache
+tests
+tsconfig.test.json
