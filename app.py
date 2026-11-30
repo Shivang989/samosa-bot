@@ -1,5 +1,7 @@
 import atexit
 from collections import deque
+from datetime import datetime, timezone, timedelta
+import html
 import json
 import os
 import re
@@ -17,15 +19,11 @@ except Exception:
     spaces = None
     HAS_SPACES = False
 
-
-def _optional_gpu(fn):
-    if HAS_SPACES and hasattr(spaces, "GPU"):
-        return spaces.GPU(duration=15)(fn)
-    return fn
-
-
 INTERNAL_PORT = "7862"
 HEALTH_BASE = f"http://127.0.0.1:{INTERNAL_PORT}"
+IST_TZ = timezone(timedelta(hours=5, minutes=30))
+CONTAINER_BOOT_MONO = time.monotonic()
+CONTAINER_BOOT_IST = datetime.now(IST_TZ).strftime("%Y-%m-%d %H:%M:%S IST")
 
 SECRET_PATTERNS = [
     re.compile(r"(mongodb(?:\+srv)?://[^\s\"']+|postgres(?:ql)?://[^\s\"']+|rediss?://[^\s\"']+)", re.I),
@@ -35,6 +33,12 @@ SECRET_PATTERNS = [
 ]
 
 
+def _optional_gpu(fn):
+    if HAS_SPACES and hasattr(spaces, "GPU"):
+        return spaces.GPU(duration=15)(fn)
+    return fn
+
+
 def redact(text: str) -> str:
     cleaned = text or ""
     for pat in SECRET_PATTERNS:
@@ -42,9 +46,19 @@ def redact(text: str) -> str:
     return cleaned
 
 
+def format_duration(seconds: int) -> str:
+    sec = max(0, int(seconds))
+    days, rem = divmod(sec, 86400)
+    hours, rem = divmod(rem, 3600)
+    mins, secs = divmod(rem, 60)
+    if days > 0:
+        return f"{days}d {hours:02d}h {mins:02d}m {secs:02d}s"
+    return f"{hours:02d}h {mins:02d}m {secs:02d}s"
+
+
 def fetch_json(path: str) -> dict:
     try:
-        with urllib.request.urlopen(f"{HEALTH_BASE}{path}", timeout=2.5) as resp:
+        with urllib.request.urlopen(f"{HEALTH_BASE}{path}", timeout=2.0) as resp:
             return json.loads(resp.read().decode("utf-8"))
     except Exception as exc:
         return {"ok": False, "error": str(exc)}
@@ -52,8 +66,12 @@ class SamosaSupervisor:
     def __init__(self) -> None:
         self.proc: subprocess.Popen | None = None
         self.lock = threading.Lock()
-        self.logs: deque[str] = deque(maxlen=300)
-        self.started_at: float | None = None
+        self.logs: deque[str] = deque(maxlen=400)
+        self.spawned_mono: float | None = None
+        self.healthy_mono: float | None = None
+        self.started_ist: str | None = None
+        self.restart_count = 0
+        self.last_exit_code: int | None = None
         self.manual_stop = False
         self.last_build_status = "Pending initial check"
         self.node_version = self._detect_node()
@@ -62,13 +80,12 @@ class SamosaSupervisor:
         if not shutil.which("node"):
             return "not-installed"
         try:
-            out = subprocess.check_output(["node", "-v"], text=True, timeout=5).strip()
-            return out
+            return subprocess.check_output(["node", "-v"], text=True, timeout=5).strip()
         except Exception:
             return "unknown"
 
     def append_log(self, line: str) -> None:
-        ts = time.strftime("%H:%M:%S")
+        ts = datetime.now(IST_TZ).strftime("%H:%M:%S")
         self.logs.append(f"[{ts}] {redact(line.rstrip())}")
 
     def _reader_worker(self, pipe) -> None:
@@ -94,8 +111,7 @@ class SamosaSupervisor:
             combined = redact((res.stdout or "") + "\n" + (res.stderr or "")).strip()
             for ln in combined.splitlines()[-25:]:
                 self.append_log(ln)
-            ok = res.returncode == 0
-            return ok, combined or f"Exited with code {res.returncode}"
+            return res.returncode == 0, combined or f"Exited with code {res.returncode}"
         except Exception as exc:
             msg = redact(str(exc))
             self.append_log(f"Task error: {msg}")
@@ -116,7 +132,7 @@ class SamosaSupervisor:
         self.last_build_status = "Ready (dist/index.js)"
         return True
 
-    def start(self) -> str:
+    def start(self, is_restart: bool = False) -> str:
         with self.lock:
             if self.proc and self.proc.poll() is None:
                 return f"Already running (PID {self.proc.pid})"
@@ -132,8 +148,12 @@ class SamosaSupervisor:
                 bufsize=1,
                 env=env,
             )
-            self.started_at = time.time()
-            self.append_log(f"Samosa runtime started (PID {self.proc.pid}, internal port {INTERNAL_PORT})")
+            self.spawned_mono = time.monotonic()
+            self.healthy_mono = None
+            self.started_ist = datetime.now(IST_TZ).strftime("%Y-%m-%d %H:%M:%S IST")
+            if is_restart:
+                self.restart_count += 1
+            self.append_log(f"Samosa runtime started (PID {self.proc.pid}, port {INTERNAL_PORT})")
             threading.Thread(target=self._reader_worker, args=(self.proc.stdout,), daemon=True).start()
             return f"Started Samosa runtime (PID {self.proc.pid})"
 
@@ -142,7 +162,8 @@ class SamosaSupervisor:
             self.manual_stop = True
             if not self.proc or self.proc.poll() is not None:
                 self.proc = None
-                self.started_at = None
+                self.spawned_mono = None
+                self.healthy_mono = None
                 return "Runtime is already stopped"
             pid = self.proc.pid
             self.proc.terminate()
@@ -150,33 +171,62 @@ class SamosaSupervisor:
                 self.proc.wait(timeout=6)
             except subprocess.TimeoutExpired:
                 self.proc.kill()
+            self.last_exit_code = self.proc.returncode
             self.proc = None
-            self.started_at = None
+            self.spawned_mono = None
+            self.healthy_mono = None
             self.append_log(f"Samosa runtime stopped (PID {pid})")
             return f"Stopped runtime (PID {pid})"
 
     def restart(self) -> str:
         self.stop()
-        time.sleep(0.5)
-        return self.start()
-
+        time.sleep(0.4)
+        return self.start(is_restart=True)
     def status_snapshot(self) -> dict:
         running = bool(self.proc and self.proc.poll() is None)
-        uptime_s = int(time.time() - self.started_at) if running and self.started_at else 0
+        container_up_s = int(time.monotonic() - CONTAINER_BOOT_MONO)
+        healthz = fetch_json("/healthz") if running else {"status": "stopped"}
+        readyz = fetch_json("/readyz") if running else {"ready": False}
+
+        health_ok = running and (healthz.get("status") == "ok" or healthz.get("ok") is True)
+        if health_ok and self.healthy_mono is None:
+            self.healthy_mono = time.monotonic()
+
+        node_reported_up = healthz.get("uptimeSeconds") or healthz.get("uptime")
+        if isinstance(node_reported_up, (int, float)) and node_reported_up > 0:
+            runtime_up_s = int(node_reported_up)
+        elif health_ok and self.healthy_mono is not None:
+            runtime_up_s = int(time.monotonic() - self.healthy_mono)
+        elif running and self.spawned_mono is not None:
+            runtime_up_s = int(time.monotonic() - self.spawned_mono)
+        else:
+            runtime_up_s = 0
+
+        state_label = "ONLINE" if health_ok else ("BOOTING" if running else "STOPPED")
         return {
             "bot": "Samosa",
+            "state": state_label,
             "runtime_running": running,
             "pid": self.proc.pid if running and self.proc else None,
-            "uptime_seconds": uptime_s,
+            "runtime_uptime": format_duration(runtime_up_s),
+            "runtime_uptime_seconds": runtime_up_s,
+            "container_uptime": format_duration(container_up_s),
+            "container_uptime_seconds": container_up_s,
+            "started_at": self.started_ist,
+            "container_booted_at": CONTAINER_BOOT_IST,
+            "restart_count": self.restart_count,
+            "last_exit_code": self.last_exit_code,
             "node": self.node_version,
             "build": self.last_build_status,
-            "healthz": fetch_json("/healthz") if running else {"status": "stopped"},
-            "readyz": fetch_json("/readyz") if running else {"ready": False},
+            "healthz": healthz,
+            "readyz": readyz,
         }
 
 
 supervisor = SamosaSupervisor()
 atexit.register(supervisor.stop)
+
+
 def is_authorized(passcode: str) -> bool:
     expected = (os.environ.get("PANEL_PASS") or "").strip()
     if not expected:
@@ -187,6 +237,29 @@ def is_authorized(passcode: str) -> bool:
     return (passcode or "").strip() == expected
 
 
+def render_kpi_cards(snap: dict) -> str:
+    state = snap["state"]
+    color = "#16a34a" if state == "ONLINE" else ("#d97706" if state == "BOOTING" else "#dc2626")
+    deps = snap.get("readyz", {}).get("dependencies") or snap.get("healthz", {}).get("dependencies") or []
+    pills = []
+    for d in deps:
+        name = html.escape(str(d.get("name", "dep")))
+        ok = bool(d.get("healthy", d.get("ok", False)))
+        bg = "#14532d" if ok else "#7f1d1d"
+        icon = "●" if ok else "○"
+        pills.append(f"<span style='background:{bg};color:#fff;padding:3px 9px;border-radius:12px;font-size:12px;margin-right:6px'>{icon} {name}</span>")
+    pills_html = "".join(pills) if pills else "<span style='opacity:0.75;font-size:12px'>Awaiting /readyz probe...</span>"
+
+    card = "border:1px solid rgba(128,128,128,0.28);border-radius:10px;padding:12px;background:rgba(128,128,128,0.06)"
+    return f"""
+    <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(175px,1fr));gap:10px;margin:6px 0 10px 0">
+      <div style="{card}"><div style="font-size:12px;opacity:0.75">RUNTIME STATUS</div><div style="font-size:18px;font-weight:700;color:{color}">{state}</div><div style="font-size:12px;opacity:0.8">PID: {snap['pid'] or '—'} | {snap['node']}</div></div>
+      <div style="{card}"><div style="font-size:12px;opacity:0.75">NODE RUNTIME UPTIME</div><div style="font-size:18px;font-weight:700">{snap['runtime_uptime']}</div><div style="font-size:11px;opacity:0.75">Started: {snap['started_at'] or '—'}</div></div>
+      <div style="{card}"><div style="font-size:12px;opacity:0.75">CONTAINER UPTIME</div><div style="font-size:18px;font-weight:700">{snap['container_uptime']}</div><div style="font-size:11px;opacity:0.75">Boot: {snap['container_booted_at']}</div></div>
+      <div style="{card}"><div style="font-size:12px;opacity:0.75">STABILITY & RESTARTS</div><div style="font-size:18px;font-weight:700">{snap['restart_count']} restart(s)</div><div style="font-size:11px;opacity:0.75">Last exit: {snap['last_exit_code'] if snap['last_exit_code'] is not None else 'none'}</div></div>
+    </div>
+    <div style="{card};margin-bottom:8px"><div style="font-size:12px;opacity:0.75;margin-bottom:6px">SUBSYSTEM HEALTH</div>{pills_html}</div>
+    """
 @_optional_gpu
 def ui_device_probe() -> str:
     info = {
@@ -207,30 +280,25 @@ def ui_device_probe() -> str:
 
 def ui_refresh_status() -> tuple[str, str]:
     snap = supervisor.status_snapshot()
-    badge = (
-        f"🟢 **ONLINE** | PID: `{snap['pid']}` | Uptime: `{snap['uptime_seconds']}s` | Node: `{snap['node']}`"
-        if snap["runtime_running"]
-        else f"🔴 **STOPPED** | Build: `{snap['build']}` | Node: `{snap['node']}`"
-    )
-    return badge, json.dumps(snap, indent=2)
+    return render_kpi_cards(snap), json.dumps(snap, indent=2)
 
 
 def ui_control_action(action: str, passcode: str) -> tuple[str, str, str]:
     if not is_authorized(passcode):
-        badge, payload = ui_refresh_status()
-        return "⛔ Invalid Control Passcode (enter PANEL_PASS or primary OWNER_ID).", badge, payload
+        cards, payload = ui_refresh_status()
+        return "⛔ Invalid Control Passcode (enter PANEL_PASS or primary OWNER_ID).", cards, payload
     if action == "start":
-        msg = supervisor.start()
+        msg = supervisor.start(is_restart=False)
     elif action == "restart":
         msg = supervisor.restart()
     else:
         msg = supervisor.stop()
     time.sleep(0.8)
-    badge, payload = ui_refresh_status()
-    return f"✅ {msg}", badge, payload
+    cards, payload = ui_refresh_status()
+    return f"✅ {msg}", cards, payload
 
 
-def ui_get_logs(level_filter: str) -> str:
+def ui_get_logs(level_filter: str, search_query: str) -> str:
     lines = list(supervisor.logs)
     if level_filter == "WARN / ERROR":
         lines = [l for l in lines if any(k in l.lower() for k in ("warn", "error", "fail", "exception"))]
@@ -238,7 +306,10 @@ def ui_get_logs(level_filter: str) -> str:
         lines = [l for l in lines if any(k in l.lower() for k in ("telegram", "bot", "session", "command", "dmui"))]
     elif level_filter == "SPEED / RESOURCE":
         lines = [l for l in lines if any(k in l.lower() for k in ("speed", "resource", "cache", "heap"))]
-    return "\n".join(lines[-120:]) or "No logs recorded yet."
+    q = (search_query or "").strip().lower()
+    if q:
+        lines = [l for l in lines if q in l.lower()]
+    return "\n".join(lines[-150:]) or "No matching logs recorded yet."
 
 
 def ui_clear_logs(passcode: str) -> str:
@@ -246,6 +317,27 @@ def ui_clear_logs(passcode: str) -> str:
         return "⛔ Passcode required to clear log buffer."
     supervisor.logs.clear()
     return "Log buffer cleared."
+
+
+def ui_env_audit() -> str:
+    keys = [
+        ("API_ID", True),
+        ("API_HASH", True),
+        ("BOT_TOKEN", True),
+        ("ENCRYPTION_KEY", True),
+        ("OWNER_IDS", True),
+        ("MONGO_PRIMARY_URI", True),
+        ("POSTGRES_PRIMARY_URI", False),
+        ("GEMINI_API_KEY", False),
+        ("OPENAI_API_KEY", False),
+        ("PANEL_PASS", False),
+    ]
+    rows = ["Key | Requirement | Status", "--- | --- | ---"]
+    for key, req in keys:
+        val = (os.environ.get(key) or "").strip()
+        status = f"🟢 Configured ({len(val)} chars)" if val else ("🔴 Missing" if req else "⚪ Optional / Unset")
+        rows.append(f"`{key}` | {'Required' if req else 'Optional'} | {status}")
+    return "\n".join(rows)
 
 
 def ui_run_dev_cmd(task: str, passcode: str) -> str:
@@ -258,8 +350,7 @@ def ui_run_dev_cmd(task: str, passcode: str) -> str:
     }
     args = mapping.get(task, ["run", "typecheck"])
     ok, out = supervisor.run_npm_task(args, timeout=180)
-    prefix = "✅ SUCCESS" if ok else "❌ FAILED"
-    return f"{prefix}\n{'=' * 40}\n{out[-6000:]}"
+    return f"{'✅ SUCCESS' if ok else '❌ FAILED'}\n{'=' * 40}\n{out[-6000:]}"
 
 
 ALLOWED_INSPECT_FILES = [
@@ -268,6 +359,7 @@ ALLOWED_INSPECT_FILES = [
     "src/features/register.ts",
     "src/core/resources.ts",
     "src/app/boot.ts",
+    "src/app/health.ts",
 ]
 
 
@@ -280,69 +372,87 @@ def ui_read_file(rel_path: str) -> str:
 
 def watchdog_loop() -> None:
     while True:
-        time.sleep(10)
+        time.sleep(8)
         if not supervisor.manual_stop and supervisor.proc and supervisor.proc.poll() is not None:
-            supervisor.append_log("Watchdog detected unexpected exit; restarting Samosa runtime...")
-            supervisor.start()
+            supervisor.last_exit_code = supervisor.proc.returncode
+            supervisor.append_log(f"Watchdog detected exit (code {supervisor.last_exit_code}); restarting...")
+            supervisor.start(is_restart=True)
 
 
-supervisor.start()
+supervisor.start(is_restart=False)
 threading.Thread(target=watchdog_loop, daemon=True).start()
 
 with gr.Blocks(title="Samosa Bot — Control Center") as demo:
-    gr.Markdown("# 🥟 Samosa Bot — Multi-User Telegram & AI Control Center")
-    passcode_box = gr.Textbox(
-        label="Control Passcode (PANEL_PASS or Primary Owner ID — required for actions)",
-        type="password",
-        placeholder="Enter passcode to unlock Start / Restart / Stop / Build controls",
-    )
+    gr.Markdown("# 🥟 Samosa Bot — Operations & Telemetry Control Center")
+    with gr.Row():
+        passcode_box = gr.Textbox(
+            label="Control Passcode (PANEL_PASS or Primary Owner ID)",
+            type="password",
+            placeholder="Required for Start / Restart / Stop / Build actions",
+            scale=3,
+        )
+        live_poll = gr.Checkbox(label="Live Auto-Refresh (5s)", value=True, scale=1)
 
-    with gr.Tab("Overview & Controls"):
-        status_md = gr.Markdown()
+    with gr.Tab("📊 Dashboard & Controls"):
+        kpi_html = gr.HTML()
         action_feedback = gr.Textbox(label="Last Control Action", interactive=False)
         with gr.Row():
-            btn_refresh = gr.Button("🔄 Refresh Status", variant="primary")
-            btn_start = gr.Button("▶️ Start Runtime")
-            btn_restart = gr.Button("🔁 Restart Runtime")
-            btn_stop = gr.Button("⏹️ Stop Runtime", variant="stop")
-        health_json = gr.Code(label="Live Runtime, Database & Health Diagnostics", language="json")
-        btn_probe = gr.Button("🖥️ Optional Compute / ZeroGPU Probe")
+            btn_refresh = gr.Button("🔄 Refresh Now", variant="primary")
+            btn_start = gr.Button("▶️ Start")
+            btn_restart = gr.Button("🔁 Restart")
+            btn_stop = gr.Button("⏹️ Stop", variant="stop")
+            btn_probe = gr.Button("🖥️ Compute Probe")
+        health_json = gr.Code(label="Full Health & Readiness Payload (/healthz + /readyz)", language="json")
         probe_out = gr.Code(label="Compute Environment", language="json")
 
-        btn_refresh.click(ui_refresh_status, outputs=[status_md, health_json])
+        btn_refresh.click(ui_refresh_status, outputs=[kpi_html, health_json])
+        btn_start.click(lambda p: ui_control_action("start", p), inputs=[passcode_box], outputs=[action_feedback, kpi_html, health_json])
+        btn_restart.click(lambda p: ui_control_action("restart", p), inputs=[passcode_box], outputs=[action_feedback, kpi_html, health_json])
+        btn_stop.click(lambda p: ui_control_action("stop", p), inputs=[passcode_box], outputs=[action_feedback, kpi_html, health_json])
         btn_probe.click(ui_device_probe, outputs=[probe_out])
-        btn_start.click(lambda p: ui_control_action("start", p), inputs=[passcode_box], outputs=[action_feedback, status_md, health_json])
-        btn_restart.click(lambda p: ui_control_action("restart", p), inputs=[passcode_box], outputs=[action_feedback, status_md, health_json])
-        btn_stop.click(lambda p: ui_control_action("stop", p), inputs=[passcode_box], outputs=[action_feedback, status_md, health_json])
-        demo.load(ui_refresh_status, outputs=[status_md, health_json])
+        demo.load(ui_refresh_status, outputs=[kpi_html, health_json])
 
-    with gr.Tab("Live Logs"):
+    with gr.Tab("📜 Live Console Logs"):
         with gr.Row():
             log_filter = gr.Dropdown(
                 choices=["ALL", "WARN / ERROR", "BOT / TELEGRAM", "SPEED / RESOURCE"],
                 value="ALL",
-                label="Log Stream Filter",
+                label="Category Filter",
             )
+            log_search = gr.Textbox(label="Keyword Search", placeholder="Filter by userId, command, error...")
             btn_logs = gr.Button("🔄 Refresh Logs", variant="primary")
-            btn_clear_logs = gr.Button("🧹 Clear Buffer")
-        log_output = gr.Textbox(label="Redacted Runtime Console (Last 120 Lines)", lines=20, max_lines=25, interactive=False)
-        btn_logs.click(ui_get_logs, inputs=[log_filter], outputs=[log_output])
+            btn_clear_logs = gr.Button("🧹 Clear")
+        log_output = gr.Textbox(label="Redacted Runtime Stream (IST Timestamps)", lines=20, max_lines=25, interactive=False)
+        btn_logs.click(ui_get_logs, inputs=[log_filter, log_search], outputs=[log_output])
         btn_clear_logs.click(ui_clear_logs, inputs=[passcode_box], outputs=[log_output])
 
-    with gr.Tab("Build, Tests & Code"):
+    with gr.Tab("🔐 Env & Secrets Audit"):
+        env_md = gr.Markdown()
+        btn_env = gr.Button("🔍 Re-Scan Space Secrets", variant="primary")
+        btn_env.click(ui_env_audit, outputs=[env_md])
+        demo.load(ui_env_audit, outputs=[env_md])
+
+    with gr.Tab("🛠️ Build, Tests & Code"):
         with gr.Row():
             cmd_choice = gr.Dropdown(
                 choices=["Typecheck (tsc --noEmit)", "Build Production (tsc)", "Run Unit Tests"],
                 value="Typecheck (tsc --noEmit)",
-                label="Command",
+                label="Maintenance Task",
             )
             btn_run_cmd = gr.Button("⚡ Execute", variant="primary")
-        cmd_output = gr.Textbox(label="Command Output", lines=14, interactive=False)
+        cmd_output = gr.Textbox(label="Execution Output", lines=14, interactive=False)
         btn_run_cmd.click(ui_run_dev_cmd, inputs=[cmd_choice, passcode_box], outputs=[cmd_output])
 
-        file_picker = gr.Dropdown(choices=ALLOWED_INSPECT_FILES, value="package.json", label="Read-Only Code & Config Inspector")
+        file_picker = gr.Dropdown(choices=ALLOWED_INSPECT_FILES, value="package.json", label="Read-Only Source Inspector")
         code_viewer = gr.Code(label="File Contents", language="typescript")
         file_picker.change(ui_read_file, inputs=[file_picker], outputs=[code_viewer])
+
+    timer = gr.Timer(5)
+    timer.tick(
+        lambda active: ui_refresh_status() if active else (gr.skip(), gr.skip()),
+        inputs=[live_poll],
+        outputs=[kpi_html, health_json],
+    )
 
 if __name__ == "__main__":
     demo.launch(server_name="0.0.0.0", server_port=7860)
