@@ -1,4 +1,7 @@
 import { BotEvents } from "../telegram/bot/events";
+import { registerAssistCommands } from "./ai/assist";
+import { registerOwnershipCommands } from "./ai/ownership";
+import { registerAssistPackCommands } from "./ai/packs";
 import { registerArchiveHandlers } from "./archive/watcher";
 import { registerCleanupCommands } from "./cleanup/delete";
 import { registerContactCommands } from "./contacts/quick-dm";
@@ -45,6 +48,11 @@ export function registerAllFeatures(): void {
     registerTaskCommands();
     registerArchiveHandlers();
     registerDmuiHandlers();
+
+    // Batch 4: AI Assistant, Autonomous Away Proxy, Sticker Packs & Ownership
+    registerAssistPackCommands();
+    registerAssistCommands();
+    registerOwnershipCommands();
 
     BotEvents.registerDmCommand("cancel", async (ctx) => {
         await ctx.bot.sendMessage(ctx.replyTarget, { message: "ℹ️ No active operation to cancel." });
