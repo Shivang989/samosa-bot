@@ -1,3 +1,4 @@
+import { ResourceManager } from "../../core/resources";
 import { logger } from "../../core/logger";
 
 export interface LlmMediaPart {
@@ -129,6 +130,8 @@ async function callOpenAiCompatible(options: LlmRequestOptions): Promise<string>
 }
 
 export async function generateLlmResponse(options: LlmRequestOptions): Promise<string> {
+    if ((process.env.AI_ENABLED || "true").toLowerCase() === "false") return "";
+    return ResourceManager.runBackground("ai_llm_request", async () => {
     const providerPref = (process.env.AI_PROVIDER || "gemini").toLowerCase();
     const timeoutMs = options.timeoutMs || 25_000;
 
@@ -180,6 +183,7 @@ export async function generateLlmResponse(options: LlmRequestOptions): Promise<s
     }
 
     return callOpenAiCompatible(options);
+    }, { timeoutMs: (options.timeoutMs || 25_000) + 2000, deferOnPressure: true }).catch(() => "");
 }
 
 export async function callLlm(options: CallLlmOptions): Promise<{ content: string }> {

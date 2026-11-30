@@ -1,3 +1,4 @@
+import { ResourceManager } from "../../core/resources";
 import { TelegramClient } from "telegram";
 import { logger } from "../../core/logger";
 import { MongoStore } from "../../data/mongo/client";
@@ -33,7 +34,7 @@ class ArchiverEngine {
     startQueueWorker(): void {
         if (this.queueTimer) return;
         this.queueTimer = setInterval(async () => {
-            if (this.isQueueProcessing || this.dispatchQueue.length === 0) return;
+            if (this.isQueueProcessing || this.dispatchQueue.length === 0 || !ResourceManager.canAcceptBackground()) return;
             this.isQueueProcessing = true;
             const item = this.dispatchQueue.shift();
             if (!item) { this.isQueueProcessing = false; return; }

@@ -1,3 +1,4 @@
+import { ResourceManager } from "../../core/resources";
 import { Api } from "telegram";
 import { SpeedExecutionContext } from "../../speed/dispatch";
 import { SpeedEngine } from "../../speed/engine";
@@ -178,7 +179,7 @@ export function registerMediaFunCommands(): void {
             try {
                 const seed = Math.floor(Math.random() * 1_000_000);
                 const url = `https://image.pollinations.ai/prompt/${encodeURIComponent(prompt)}?seed=${seed}&width=768&height=768&nologo=true`;
-                const res = await fetch(url, { signal: AbortSignal.timeout(20_000) });
+                const res = await ResourceManager.runBackground("media_draw", (sig) => fetch(url, { signal: sig }), { timeoutMs: 20_000, deferOnPressure: true });
                 if (!res.ok) throw new Error(`HTTP ${res.status}`);
                 const buf: any = Buffer.from(await res.arrayBuffer());
                 buf.name = "draw.jpg";

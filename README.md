@@ -8,20 +8,12 @@ app_port: 7860
 pinned: false
 ---
 
-# Samosa Bot
+# Samosa Bot (CPU-Only Container Runtime)
 
-Modular, multi-user Telegram userbot and onboarding bot runtime built with TypeScript, GramJS, MongoDB, PostgreSQL, and `SpeedEngine`.
+Modular, multi-user Telegram userbot and onboarding bot runtime built with TypeScript, GramJS, MongoDB, PostgreSQL, and `SpeedEngine`. Designed for free CPU-only container hosting (`sdk: docker`, port `7860`) with zero GPU or Gradio dependencies.
 
-## Hugging Face Space Configuration
+## Hugging Face Space Setup
 
-1. Set the Space SDK to **Docker** (`app_port: 7860`).
-2. Add the following repository **Secrets** in Space Settings:
-   - `API_ID`
-   - `API_HASH`
-   - `BOT_TOKEN`
-   - `ENCRYPTION_KEY` (minimum 16 characters; 64-char hex recommended)
-   - `OWNER_IDS` (comma-separated Telegram numeric user IDs)
-   - `MONGO_PRIMARY_URI`
-   - `POSTGRES_PRIMARY_URI` (optional if running Mongo-only)
-   - `GEMINI_API_KEY` (optional; enables `.assist` and agent tools)
-3. The container exposes `/healthz` and `/readyz` on port `7860` as a non-root `node` user.
+1. In **Space Settings → Hardware**, select **CPU basic (2 vCPU · 16 GB RAM · Free)** — do **not** select ZeroGPU.
+2. Ensure **Space SDK** is **Docker** (`app_port: 7860`).
+3. Configure required **Secrets**: `API_ID`, `API_HASH`, `BOT_TOKEN`, `ENCRYPTION_KEY`, `OWNER_IDS`, `MONGO_PRIMARY_URI` (and optional `POSTGRES_PRIMARY_URI`, `GEMINI_API_KEY`).
