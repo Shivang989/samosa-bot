@@ -62,7 +62,19 @@ async function updateAuthPrompt(
         const sent: any = await botClient.sendMessage(targetPeer, { message: text, buttons });
         if (sent?.id && typeof sent.id === "number") userState.promptMessageId = sent.id;
     } catch (err: unknown) {
-        logger.error("login_flow", "prompt_send_failed", { message: err instanceof Error ? err.message : String(err) });
+        const errMsg = err instanceof Error ? err.message : String(err);
+        if (errMsg.includes("ENTITY_BOUNDS_INVALID")) {
+            try {
+                const plainText = text.replace(/\*\*|`/g, "");
+                const sent: any = await botClient.sendMessage(targetPeer, { message: plainText, buttons });
+                if (sent?.id && typeof sent.id === "number") userState.promptMessageId = sent.id;
+                return;
+            } catch (retryErr: unknown) {
+                logger.error("login_flow", "prompt_send_failed", { message: retryErr instanceof Error ? retryErr.message : String(retryErr) });
+                return;
+            }
+        }
+        logger.error("login_flow", "prompt_send_failed", { message: errMsg });
     }
 }
 

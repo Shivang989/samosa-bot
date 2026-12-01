@@ -118,10 +118,20 @@ class SamosaSupervisor:
         print(entry, flush=True)
 
     def _reader_worker(self, pipe) -> None:
+        skip_gramjs_timeout = 0
         try:
             for line in iter(pipe.readline, ""):
-                if line:
-                    self.append_log(line)
+                if not line:
+                    continue
+                stripped = line.strip()
+                if stripped == "Error: TIMEOUT":
+                    skip_gramjs_timeout = 5
+                    continue
+                if skip_gramjs_timeout > 0 and stripped.startswith("at "):
+                    skip_gramjs_timeout -= 1
+                    continue
+                skip_gramjs_timeout = 0
+                self.append_log(line)
         except Exception:
             pass
 
