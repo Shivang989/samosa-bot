@@ -7,8 +7,8 @@ export const MAX_TELEGRAM_CAPTION_LENGTH = 1024;
 export interface DmStartTagContext {
     userId: string;
     firstName: string;
-    balance?: string | number;
-    kills?: string | number;
+    username?: string;
+    isConnected: boolean;
 }
 
 export interface RenderedDmStartText {
@@ -27,7 +27,7 @@ const ANY_FORMAT_TOKEN_REGEX = /\{\/?(?:b|c|q)\}/g;
 function sanitizeUserValue(raw: string): string {
     return (raw || "")
         .replace(/\{\/?(?:b|c|q)\}/gi, "")
-        .replace(/\{(mention|first_name|balance|kills)\}/gi, "");
+        .replace(/\{(mention|first_name|id|username|status)\}/gi, "");
 }
 
 export function validateDmStartText(rawInput: string): TextValidationResult {
@@ -95,8 +95,8 @@ export function validateDmStartText(rawInput: string): TextValidationResult {
     const preview = renderDmStartText(text, {
         userId: "100000000",
         firstName: "SampleUser",
-        balance: "0",
-        kills: "0"
+        username: "sampleuser",
+        isConnected: false
     });
 
     if (preview.text.length > MAX_TELEGRAM_TEXT_LENGTH) {
@@ -111,14 +111,17 @@ export function validateDmStartText(rawInput: string): TextValidationResult {
 
 export function renderDmStartText(template: string, ctx: DmStartTagContext): RenderedDmStartText {
     const safeFirstName = sanitizeUserValue((ctx.firstName || "User").trim()) || "User";
-    const safeBalance = sanitizeUserValue(String(ctx.balance ?? "0"));
-    const safeKills = sanitizeUserValue(String(ctx.kills ?? "0"));
+    const safeId = sanitizeUserValue(String(ctx.userId || "").trim());
+    const cleanUsername = sanitizeUserValue((ctx.username || "").trim()).replace(/^@+/, "");
+    const safeUsername = cleanUsername ? `@${cleanUsername}` : "None";
+    const safeStatus = ctx.isConnected ? "Connected" : "Disconnected";
 
     // Step 1: Replace scalar tags except {mention}, tracking mention positions
     const withScalars = template
         .replace(/\{first_name\}/g, safeFirstName)
-        .replace(/\{balance\}/g, safeBalance)
-        .replace(/\{kills\}/g, safeKills);
+        .replace(/\{id\}/g, safeId)
+        .replace(/\{username\}/g, safeUsername)
+        .replace(/\{status\}/g, safeStatus);
 
     // Step 2: Parse formatting tags {b}, {c}, {q} and {mention} into clean text + exact UTF-16 entities
     let outputText = "";

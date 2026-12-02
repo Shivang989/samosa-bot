@@ -3,11 +3,10 @@ import { Api, TelegramClient } from "telegram";
 import { Button } from "telegram/tl/custom/button";
 import { ENV } from "../../config/env";
 import { logger } from "../../core/logger";
-import { MongoStore } from "../../data/mongo/client";
 import { BotEvents } from "../../telegram/bot/events";
 import { ButtonRouter } from "../../telegram/router/buttons";
 import { BotMessageContext, extractTelegramId } from "../../telegram/types";
-import { editMenuMessage } from "../menus/screens";
+import { buildMainDashboard, editMenuMessage, isUserSessionConnected } from "../menus/screens";
 import {
     MAX_TELEGRAM_CAPTION_LENGTH,
     renderDmStartText,
@@ -29,21 +28,13 @@ export const DMUI_TEXT_PROMPT = [
     ``,
     `Send the exact text to display. Supported tags:`,
     ``,
-    `{mention} — User mention`,
+    `- "{mention}" — Mention the user`,
+    `- "{first_name}" — User’s first name`,
+    `- "{id}" — User’s Telegram ID`,
+    `- "{username}" — User’s username, or "None" if unavailable`,
+    `- "{status}" — "Connected" or "Disconnected", based on whether Samosa is connected to that user’s account`,
     ``,
-    `{first_name} — First name`,
-    ``,
-    `{balance} — Cash balance`,
-    ``,
-    `{kills} — Kill count`,
-    ``,
-    `{b}text{/b} — Bold`,
-    ``,
-    `{c}text{/c} — Monospace / Copyable`,
-    ``,
-    `{q}text{/q} — Blockquote`,
-    ``,
-    `Send your text now, or send /default to restore the default greeting.`
+    `Send your text now, or send "/default" to restore the default greeting.`
 ].join("\n");
 
 export const DMUI_MEDIA_PROMPT = [
@@ -187,7 +178,8 @@ async function sendMediaByType(
     target: any,
     saved: SavedDmStartMedia,
     captionText?: string,
-    captionEntities?: Api.TypeMessageEntity[]
+    captionEntities?: Api.TypeMessageEntity[],
+    buttons?: ReturnType<typeof Button.inline>[][]
 ): Promise<void> {
     const effectiveCaption = saved.supportsCaption ? captionText || "" : "";
     const effectiveEntities = saved.supportsCaption && effectiveCaption ? captionEntities : undefined;
@@ -202,7 +194,8 @@ async function sendMediaByType(
                 voiceNote: mediaPayload.mediaType === "voice",
                 videoNote: mediaPayload.mediaType === "video_note",
                 supportsStreaming: mediaPayload.mediaType === "video" || mediaPayload.mediaType === "animation",
-                forceDocument: mediaPayload.mediaType === "document"
+                forceDocument: mediaPayload.mediaType === "document",
+                buttons
             });
             return;
         }
@@ -210,7 +203,8 @@ async function sendMediaByType(
         await bot.sendMessage(target, {
             file: (mediaPayload.fileId || inputMedia) as any,
             message: effectiveCaption,
-            formattingEntities: effectiveEntities
+            formattingEntities: effectiveEntities,
+            buttons
         });
     };
 
@@ -235,40 +229,38 @@ async function sendMediaByType(
     }
 }
 
-async function loadUserStats(userId: string): Promise<{ balance: string; kills: string }> {
-    try {
-        const state = await MongoStore.collections.vault.db
-            .collection<Record<string, unknown>>("user_states")
-            .findOne({ userId });
-        if (state) {
-            return {
-                balance: state.balance !== undefined && state.balance !== null ? String(state.balance) : "0",
-                kills: state.kills !== undefined && state.kills !== null ? String(state.kills) : "0"
-            };
-        }
-    } catch {}
-    return { balance: "0", kills: "0" };
-}
-
 export async function sendConfiguredDmStartResponse(ctx: BotMessageContext): Promise<boolean> {
     const config = await getDmStartConfig();
     if (!config.media && !config.text) {
         return false;
     }
 
-    const stats = config.text ? await loadUserStats(ctx.senderId) : { balance: "0", kills: "0" };
+    const { buttons } = buildMainDashboard({
+        userId: ctx.senderId,
+        firstName: ctx.senderFirstName,
+        username: ctx.senderUsername
+    });
+
+    const isConnected = isUserSessionConnected(ctx.senderId);
     const rendered = config.text
         ? renderDmStartText(config.text, {
               userId: ctx.senderId,
               firstName: ctx.senderFirstName,
-              balance: stats.balance,
-              kills: stats.kills
+              username: ctx.senderUsername,
+              isConnected
           })
         : null;
 
     if (config.media && rendered) {
         if (config.media.supportsCaption && rendered.text.length <= MAX_TELEGRAM_CAPTION_LENGTH) {
-            await sendMediaByType(ctx.bot, ctx.replyTarget, config.media, rendered.text, rendered.entities);
+            await sendMediaByType(
+                ctx.bot,
+                ctx.replyTarget,
+                config.media,
+                rendered.text,
+                rendered.entities,
+                buttons
+            );
             return true;
         }
 
@@ -276,13 +268,14 @@ export async function sendConfiguredDmStartResponse(ctx: BotMessageContext): Pro
         await ctx.bot.sendMessage(ctx.replyTarget, {
             message: rendered.text,
             formattingEntities: rendered.entities,
-            parseMode: undefined
+            parseMode: undefined,
+            buttons
         });
         return true;
     }
 
     if (config.media) {
-        await sendMediaByType(ctx.bot, ctx.replyTarget, config.media, config.media.caption);
+        await sendMediaByType(ctx.bot, ctx.replyTarget, config.media, config.media.caption, undefined, buttons);
         return true;
     }
 
@@ -290,7 +283,8 @@ export async function sendConfiguredDmStartResponse(ctx: BotMessageContext): Pro
         await ctx.bot.sendMessage(ctx.replyTarget, {
             message: rendered.text,
             formattingEntities: rendered.entities,
-            parseMode: undefined
+            parseMode: undefined,
+            buttons
         });
         return true;
     }

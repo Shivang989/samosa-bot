@@ -9,9 +9,9 @@ process.env.ENCRYPTION_KEY =
 process.env.MONGO_PRIMARY_URI = process.env.MONGO_PRIMARY_URI || "mongodb://localhost:27017/samosa_test";
 
 import { Api } from "telegram";
+import { ENV } from "../../src/config/env";
 import { PostgresStore } from "../../src/data/postgres/client";
 import { operationsPostgresRepo } from "../../src/data/postgres/repos/operations.repo";
-import { ENV } from "../../src/config/env";
 import { registerAllFeatures } from "../../src/features/register";
 import { parseIstDateTimeToEpoch } from "../../src/features/tasks/scheduler";
 import { activeTagLoops } from "../../src/features/groups/moderation";
@@ -32,6 +32,7 @@ import { renderDmStartText, validateDmStartText } from "../../src/features/panel
 import { BotEvents } from "../../src/telegram/bot/events";
 import { dispatchUserCommand } from "../../src/telegram/router/commands";
 import { ButtonRouter } from "../../src/telegram/router/buttons";
+import { UserAccounts } from "../../src/telegram/user/accounts";
 import { SpeedEngine } from "../../src/speed/engine";
 import { SessionIdentity } from "../../src/telegram/types";
 
@@ -64,6 +65,11 @@ function makeBotRecorder() {
     };
 
     return { bot, sentMessages, sentFiles, editedMessages };
+}
+
+function extractButtonLabels(buttons: any): string[] {
+    if (!Array.isArray(buttons)) return [];
+    return buttons.flat().map((b: any) => String(b?.text || ""));
 }
 
 describe("Samosa Phase 6 Batch 3 — Group Moderation, Tasks & DM /start Message Manager", () => {
@@ -191,7 +197,7 @@ describe("Samosa Phase 6 Batch 3 — Group Moderation, Tasks & DM /start Message
         assert.ok(nonOwnerAlert.includes("Permission denied"));
     });
 
-    it("configures text with tags, validates malformed formatting, and restores default via /default", async () => {
+    it("renders supported DM /start tags, reflects per-user connection status, removes balance/kills, and restores user buttons", async () => {
         const rec = makeBotRecorder();
         let editedPrompt = "";
         await ButtonRouter.route(
@@ -208,6 +214,13 @@ describe("Samosa Phase 6 Batch 3 — Group Moderation, Tasks & DM /start Message
             "SamosaBot"
         );
         assert.equal(editedPrompt, DMUI_TEXT_PROMPT);
+        assert.ok(!editedPrompt.includes("{balance}"));
+        assert.ok(!editedPrompt.includes("{kills}"));
+        assert.ok(editedPrompt.includes('"{mention}"'));
+        assert.ok(editedPrompt.includes('"{first_name}"'));
+        assert.ok(editedPrompt.includes('"{id}"'));
+        assert.ok(editedPrompt.includes('"{username}"'));
+        assert.ok(editedPrompt.includes('"{status}"'));
 
         // Unclosed formatting tag is rejected and flow remains active
         await BotEvents.handleMessageEvent(
@@ -225,8 +238,9 @@ describe("Samosa Phase 6 Batch 3 — Group Moderation, Tasks & DM /start Message
         assert.ok(rec.sentMessages.at(-1)?.opts.message.includes("Unclosed formatting tag"));
         assert.ok(await getActiveDmuiFlow("9001"));
 
-        // Valid template is saved and flow is cleared
-        const template = "Welcome {mention} ({first_name})! {b}Cash:{/b} {c}{balance}{/c} | {q}Kills: {kills}{/q}";
+        // Valid template with all supported tags is saved and flow is cleared
+        const template =
+            "Hi {mention} ({first_name})! {b}ID:{/b} {c}{id}{/c} | {q}User: {username} | Status: {status}{/q}";
         await BotEvents.handleMessageEvent(
             {
                 message: {
@@ -243,43 +257,115 @@ describe("Samosa Phase 6 Batch 3 — Group Moderation, Tasks & DM /start Message
         const saved = await getDmStartConfig();
         assert.equal(saved.text, template);
 
-        // Safe runtime rendering escapes malicious tag syntax inside user first_name
-        const rendered = renderDmStartText(template, {
+        // Safe runtime rendering escapes malicious tag syntax inside user first_name and defaults missing username to "None"
+        const renderedDisconnected = renderDmStartText(template, {
             userId: "12345",
             firstName: "Alice {/b}{q}",
-            balance: 250,
-            kills: 9
+            username: undefined,
+            isConnected: false
         });
-        assert.equal(rendered.text, "Welcome Alice  (Alice )! Cash: 250 | Kills: 9");
-        assert.ok(rendered.entities.some((e) => e instanceof Api.MessageEntityBold));
-        assert.ok(rendered.entities.some((e) => e instanceof Api.MessageEntityCode));
-        assert.ok(rendered.entities.some((e) => e instanceof Api.MessageEntityBlockquote));
-        assert.ok(rendered.entities.some((e) => e instanceof Api.MessageEntityMentionName));
-
-        // Private /start sends configured text to ordinary users without owner controls
-        const userStartRec = makeBotRecorder();
-        await BotEvents.handleMessageEvent(
-            {
-                message: {
-                    id: 43,
-                    text: "/start",
-                    isPrivate: true,
-                    peerId: { className: "PeerUser", userId: "7007" },
-                    senderId: "7007",
-                    getSender: async () => ({ id: "7007", firstName: "Bob" })
-                }
-            },
-            userStartRec.bot
+        assert.equal(
+            renderedDisconnected.text,
+            "Hi Alice  (Alice )! ID: 12345 | User: None | Status: Disconnected"
         );
-        assert.equal(userStartRec.sentMessages.length, 1);
-        assert.equal(userStartRec.sentMessages[0].opts.message, "Welcome Bob (Bob)! Cash: 0 | Kills: 0");
-        assert.equal(userStartRec.sentMessages[0].opts.buttons, undefined);
+        assert.ok(renderedDisconnected.entities.some((e) => e instanceof Api.MessageEntityBold));
+        assert.ok(renderedDisconnected.entities.some((e) => e instanceof Api.MessageEntityCode));
+        assert.ok(renderedDisconnected.entities.some((e) => e instanceof Api.MessageEntityBlockquote));
+        assert.ok(renderedDisconnected.entities.some((e) => e instanceof Api.MessageEntityMentionName));
+
+        // {balance} and {kills} are no longer replaced
+        const legacyTagsTest = renderDmStartText("B:{balance} K:{kills} S:{status}", {
+            userId: "12345",
+            firstName: "Alice",
+            username: "alice",
+            isConnected: true
+        });
+        assert.equal(legacyTagsTest.text, "B:{balance} K:{kills} S:Connected");
+
+        // Private /start reflects per-user connection status and preserves all user-facing dashboard buttons
+        const origIsConnected = UserAccounts.isUserConnected.bind(UserAccounts);
+        (UserAccounts as any).isUserConnected = (uid: string) => uid === "7008";
+
+        try {
+            const disconnectedStartRec = makeBotRecorder();
+            await BotEvents.handleMessageEvent(
+                {
+                    message: {
+                        id: 43,
+                        text: "/start",
+                        isPrivate: true,
+                        peerId: { className: "PeerUser", userId: "7007" },
+                        senderId: "7007",
+                        getSender: async () => ({ id: "7007", firstName: "Bob" })
+                    }
+                },
+                disconnectedStartRec.bot
+            );
+            assert.equal(disconnectedStartRec.sentMessages.length, 1);
+            assert.equal(
+                disconnectedStartRec.sentMessages[0].opts.message,
+                "Hi Bob (Bob)! ID: 7007 | User: None | Status: Disconnected"
+            );
+            const discLabels = extractButtonLabels(disconnectedStartRec.sentMessages[0].opts.buttons);
+            assert.deepEqual(discLabels, [
+                "⚡ Connect",
+                "📖 Help & Guide",
+                "💎 Invite & Earn",
+                "👤 Profile",
+                "⚙️ Settings",
+                "🌐 More",
+                "⚠️ Report",
+                "💡 Feedback"
+            ]);
+
+            const connectedStartRec = makeBotRecorder();
+            await BotEvents.handleMessageEvent(
+                {
+                    message: {
+                        id: 44,
+                        text: "/start",
+                        isPrivate: true,
+                        peerId: { className: "PeerUser", userId: "7008" },
+                        senderId: "7008",
+                        getSender: async () => ({ id: "7008", firstName: "Sara", username: "sara_dev" })
+                    }
+                },
+                connectedStartRec.bot
+            );
+            assert.equal(connectedStartRec.sentMessages.length, 1);
+            assert.equal(
+                connectedStartRec.sentMessages[0].opts.message,
+                "Hi Sara (Sara)! ID: 7008 | User: @sara_dev | Status: Connected"
+            );
+            const connLabels = extractButtonLabels(connectedStartRec.sentMessages[0].opts.buttons);
+            assert.equal(connLabels[0], "🟢 Manage Session");
+            assert.equal(connLabels.length, 8);
+
+            // Existing user-facing button callback still works
+            let helpEdited = "";
+            const helpRouted = await ButtonRouter.route(
+                {
+                    data: Buffer.from("menu_help"),
+                    senderId: "7008",
+                    answer: async () => {},
+                    edit: async (opts: { text: string }) => {
+                        helpEdited = opts.text;
+                    }
+                },
+                {} as any,
+                "SamosaBot"
+            );
+            assert.equal(helpRouted, true);
+            assert.ok(helpEdited.includes("User Manual & Command Guide"));
+        } finally {
+            (UserAccounts as any).isUserConnected = origIsConnected;
+        }
 
         // /default outside text flow is ignored; inside text flow it restores default greeting
         await BotEvents.handleMessageEvent(
             {
                 message: {
-                    id: 44,
+                    id: 45,
                     text: "/default",
                     isPrivate: true,
                     peerId: { className: "PeerUser", userId: "9001" },
@@ -303,7 +389,7 @@ describe("Samosa Phase 6 Batch 3 — Group Moderation, Tasks & DM /start Message
         await BotEvents.handleMessageEvent(
             {
                 message: {
-                    id: 45,
+                    id: 46,
                     text: "/default",
                     isPrivate: true,
                     peerId: { className: "PeerUser", userId: "9001" },
@@ -315,7 +401,7 @@ describe("Samosa Phase 6 Batch 3 — Group Moderation, Tasks & DM /start Message
         assert.equal((await getDmStartConfig()).text, null);
     });
 
-    it("saves supported media types, dispatches on private /start, and keeps group/channel /start isolated", async () => {
+    it("saves supported media types, dispatches on private /start with user buttons, and keeps group/channel /start isolated", async () => {
         const rec = makeBotRecorder();
         let promptShown = "";
         await ButtonRouter.route(
@@ -374,7 +460,7 @@ describe("Samosa Phase 6 Batch 3 — Group Moderation, Tasks & DM /start Message
         assert.equal(cfgAfterPhoto.media?.mediaType, "photo");
         assert.equal(cfgAfterPhoto.media?.telegramId, "999888777");
 
-        // Private /start sends the saved photo
+        // Private /start sends the saved photo WITH user-facing buttons
         const startRec = makeBotRecorder();
         await BotEvents.handleMessageEvent(
             {
@@ -390,8 +476,9 @@ describe("Samosa Phase 6 Batch 3 — Group Moderation, Tasks & DM /start Message
             startRec.bot
         );
         assert.equal(startRec.sentFiles.length, 1);
+        assert.equal(extractButtonLabels(startRec.sentFiles[0].opts.buttons).length, 8);
 
-        // Sticker + configured text sends sticker and text as two separate messages
+        // Sticker + configured text sends sticker and text (with user-facing buttons) as two separate messages
         await saveDmStartConfig({
             media: {
                 mediaType: "sticker",
@@ -422,6 +509,7 @@ describe("Samosa Phase 6 Batch 3 — Group Moderation, Tasks & DM /start Message
         assert.equal(comboRec.sentFiles[0].opts.caption, "");
         assert.equal(comboRec.sentMessages.length, 1);
         assert.equal(comboRec.sentMessages[0].opts.message, "Hello Bob");
+        assert.equal(extractButtonLabels(comboRec.sentMessages[0].opts.buttons).length, 8);
 
         // Group and channel /start remain completely unaffected by DM configuration
         const groupStartRec = makeBotRecorder();
@@ -515,7 +603,7 @@ describe("Samosa Phase 6 Batch 3 — Group Moderation, Tasks & DM /start Message
                     accessHash: "123123123",
                     fileReferenceBase64: Buffer.from("vid_ref").toString("base64")
                 },
-                text: "Persistent greeting for {first_name}",
+                text: "Persistent greeting for {first_name} ({status})",
                 updatedAt: new Date().toISOString(),
                 updatedBy: "9001"
             });
@@ -525,7 +613,7 @@ describe("Samosa Phase 6 Batch 3 — Group Moderation, Tasks & DM /start Message
             const reloaded = await getDmStartConfig();
             assert.equal(reloaded.media?.mediaType, "video");
             assert.equal(reloaded.media?.telegramId, "777666555");
-            assert.equal(reloaded.text, "Persistent greeting for {first_name}");
+            assert.equal(reloaded.text, "Persistent greeting for {first_name} ({status})");
         } finally {
             (PostgresStore as any).isPrimaryReady = origReady;
             (operationsPostgresRepo as any).getSystemConfig = origGet;
