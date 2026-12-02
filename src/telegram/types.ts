@@ -35,6 +35,8 @@ export interface BotMessageContext {
     senderFirstName: string;
     senderUsername?: string;
     isPrivateChat: boolean;
+    isGroupChat?: boolean;
+    isChannelChat?: boolean;
     isGroupOrChannel: boolean;
     rawText: string;
     replyTarget: any;

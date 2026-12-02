@@ -1,299 +1,457 @@
-import { TelegramClient } from "telegram";
+import bigInt from "big-integer";
+import { Api, TelegramClient } from "telegram";
 import { Button } from "telegram/tl/custom/button";
+import { ENV } from "../../config/env";
+import { logger } from "../../core/logger";
 import { MongoStore } from "../../data/mongo/client";
 import { BotEvents } from "../../telegram/bot/events";
 import { ButtonRouter } from "../../telegram/router/buttons";
-import { BotMessageContext } from "../../telegram/types";
-import { UserAccounts } from "../../telegram/user/accounts";
-import { editMenuMessage, isUserSessionConnected } from "../menus/screens";
+import { BotMessageContext, extractTelegramId } from "../../telegram/types";
+import { editMenuMessage } from "../menus/screens";
+import {
+    MAX_TELEGRAM_CAPTION_LENGTH,
+    renderDmStartText,
+    validateDmStartText
+} from "./dmui.formatter";
+import {
+    clearDmuiFlow,
+    getActiveDmuiFlow,
+    getDmStartConfig,
+    SavedDmStartMedia,
+    setDmStartMedia,
+    setDmStartText,
+    startDmuiFlow,
+    SupportedDmMediaType
+} from "./dmui.storage";
 
-export interface DmuiState {
-    userId: string;
-    messageId: number;
-    chatId: string;
-    currentView: string;
-    viewHistory: string[];
-    awaitingInput?: { field: string };
-    updatedAt: Date;
+export const DMUI_TEXT_PROMPT = [
+    `📝 SET DM "/start" MESSAGE TEXT`,
+    ``,
+    `Send the exact text to display. Supported tags:`,
+    ``,
+    `{mention} — User mention`,
+    ``,
+    `{first_name} — First name`,
+    ``,
+    `{balance} — Cash balance`,
+    ``,
+    `{kills} — Kill count`,
+    ``,
+    `{b}text{/b} — Bold`,
+    ``,
+    `{c}text{/c} — Monospace / Copyable`,
+    ``,
+    `{q}text{/q} — Blockquote`,
+    ``,
+    `Send your text now, or send /default to restore the default greeting.`
+].join("\n");
+
+export const DMUI_MEDIA_PROMPT = [
+    `🖼️ **SET DM "/start" MEDIA**`,
+    ``,
+    `Send the media you want displayed with the bot's private \`/start\` response.`,
+    ``,
+    `Accepted types: **Photo**, **GIF / Animation**, **Video**, **Sticker**, **Audio**, **Voice Note**, **Video Note**, or **Document**.`,
+    `Any caption attached to supported media will be preserved.`
+].join("\n");
+
+export function isDmuiOwner(userId: string): boolean {
+    return Boolean(userId && ENV.OWNER_IDS.includes(userId));
 }
 
-const activeDmuiSessions = new Map<string, DmuiState>();
-
-export function isAuthorizedOperator(userId: string): boolean {
-    const role = UserAccounts.resolveRole(userId);
-    if (role === "OWNER") return true;
-    return isUserSessionConnected(userId);
+export function buildDmuiMainMenu(): {
+    text: string;
+    buttons: ReturnType<typeof Button.inline>[][];
+} {
+    return {
+        text: `🛠️ **DM \`/start\` Message Manager**\n\nChoose what you want to configure for the bot's private \`/start\` response:`,
+        buttons: [
+            [
+                Button.inline("Media", Buffer.from("dmui:media")),
+                Button.inline("Text", Buffer.from("dmui:text"))
+            ]
+        ]
+    };
 }
 
-function buildNavRow(canGoBack: boolean = true): ReturnType<typeof Button.inline>[] {
-    const row: ReturnType<typeof Button.inline>[] = [];
-    if (canGoBack) row.push(Button.inline("◀️ Back", Buffer.from("dmui:back")));
-    row.push(Button.inline("🏠 Main Menu", Buffer.from("dmui:view:home")));
-    row.push(Button.inline("❌ Close", Buffer.from("dmui:close")));
-    return row;
-}
+export function extractSupportedDmMedia(message: any, chatId?: string): SavedDmStartMedia | null {
+    const media = message?.media;
+    if (!media) return null;
 
-export function renderDmuiView(
-    view: string,
-    userId: string,
-    data?: Record<string, string>
-): { text: string; buttons: ReturnType<typeof Button.inline>[][] } {
-    const isConnected = isUserSessionConnected(userId);
+    const caption = String(message.message || message.text || "").trim() || undefined;
+    const sourceMessageId = typeof message.id === "number" ? message.id : undefined;
 
-    switch (view) {
-        case "home":
-            return {
-                text: [
-                    `╭━⟮ ✦ 𝐒𝐀𝐌𝐎𝐒𝐀 𝐃𝐌𝐔𝐈 𝐂𝐎𝐍𝐓𝐑𝐎𝐋 ✦ ⟯`,
-                    `│`,
-                    `│ 👤 Operator: \`${userId}\``,
-                    `│ ⚡ Core Engine: ${isConnected ? "🟢 ONLINE" : "🔴 OFFLINE"}`,
-                    `│ 🛡️ Security: Enforced State Machine`,
-                    `│`,
-                    `╰━━━━━━━━━━━━━━━━━━━━━━━━━━━━━✪`,
-                    ``,
-                    `Select a subsystem to configure or monitor in real-time:`
-                ].join("\n"),
-                buttons: [
-                    [
-                        Button.inline("⚙️ Engine Controls", Buffer.from("dmui:view:engine")),
-                        Button.inline("🧠 AI Assistant", Buffer.from("dmui:view:assistant"))
-                    ],
-                    [
-                        Button.inline("📊 System Telemetry", Buffer.from("dmui:view:telemetry")),
-                        Button.inline("🔐 Security & Vault", Buffer.from("dmui:view:vault"))
-                    ],
-                    [
-                        Button.inline("🔄 Refresh Dashboard", Buffer.from("dmui:view:home")),
-                        Button.inline("❌ Exit Control Panel", Buffer.from("dmui:close"))
-                    ]
-                ]
-            };
-
-        case "engine":
-            return {
-                text: [
-                    `⚙️ **Subsystem: Engine Controls**`,
-                    `━━━━━━━━━━━━━━━━━━━━━━━━━━━━━`,
-                    `Manage runtime execution, presence heartbeats, and MTProto connections.`,
-                    ``,
-                    `• **Session Status:** ${isConnected ? "🟢 Connected" : "🔴 Disconnected"}`
-                ].join("\n"),
-                buttons: [
-                    [
-                        Button.inline("🔄 Reconnect Account", Buffer.from("session_restart")),
-                        Button.inline("🛑 Disconnect Account", Buffer.from("session_terminate"))
-                    ],
-                    buildNavRow(true)
-                ]
-            };
-        case "assistant":
-            return {
-                text: [
-                    `🧠 **Subsystem: AI Assistant Configuration**`,
-                    `━━━━━━━━━━━━━━━━━━━━━━━━━━━━━`,
-                    `Configure custom persona rules, automated triggers, and isolated memory.`,
-                    ``,
-                    `Select an action to modify your assistant's behavior:`
-                ].join("\n"),
-                buttons: [
-                    [
-                        Button.inline("📝 Set Custom Persona", Buffer.from("dmui:input:persona")),
-                        Button.inline("🧹 Wipe Assistant Memory", Buffer.from("dmui:action:clear_memory"))
-                    ],
-                    buildNavRow(true)
-                ]
-            };
-
-        case "telemetry": {
-            const uptime = Math.floor(process.uptime());
-            const memoryUsage = (process.memoryUsage().heapUsed / 1024 / 1024).toFixed(1);
-            const activePool = UserAccounts.getActiveUserIds().length;
-            return {
-                text: [
-                    `📊 **Subsystem: System Telemetry**`,
-                    `━━━━━━━━━━━━━━━━━━━━━━━━━━━━━`,
-                    `• **Process Uptime:** \`${uptime}s\``,
-                    `• **Heap Consumption:** \`${memoryUsage} MB\``,
-                    `• **Active Pool Connections:** \`${activePool}\``,
-                    `• **Task Lease Engine:** Active`,
-                    `• **Timestamp:** \`${new Date().toISOString()}\``
-                ].join("\n"),
-                buttons: [
-                    [Button.inline("🔄 Refresh Stats", Buffer.from("dmui:view:telemetry"))],
-                    buildNavRow(true)
-                ]
-            };
+    if (media instanceof Api.MessageMediaPhoto || media.className === "MessageMediaPhoto") {
+        const photo = media.photo;
+        if (!photo || photo instanceof Api.PhotoEmpty || photo.className === "PhotoEmpty") {
+            return null;
         }
-
-        case "vault":
-            return {
-                text: [
-                    `🔐 **Subsystem: Secure Vault**`,
-                    `━━━━━━━━━━━━━━━━━━━━━━━━━━━━━`,
-                    `AES-256-GCM encrypted key-value storage isolated to your account ID.`,
-                    ``,
-                    `Use the options below to interact with your secure notes:`
-                ].join("\n"),
-                buttons: [
-                    [Button.inline("📋 List Vault Entries", Buffer.from("dmui:action:list_vault"))],
-                    buildNavRow(true)
-                ]
-            };
-
-        case "awaiting_input": {
-            const field = data?.field || "value";
-            return {
-                text: [
-                    `✍️ **Input Required**`,
-                    `━━━━━━━━━━━━━━━━━━━━━━━━━━━━━`,
-                    `Please send the new value for **${field}** as a message in this chat.`,
-                    ``,
-                    `_Other bot commands are locked until this input is received or cancelled._`
-                ].join("\n"),
-                buttons: [[Button.inline("❌ Cancel Input", Buffer.from("dmui:cancel_input"))]]
-            };
-        }
-
-        default:
-            return renderDmuiView("home", userId);
-    }
-}
-export async function initializeDmui(botClient: TelegramClient, userId: string, replyTarget: any, replyToMsgId?: number): Promise<void> {
-    if (!isAuthorizedOperator(userId)) {
-        await botClient.sendMessage(replyTarget, {
-            message: "⛔ **Access Denied:** Connect your session first to open `/dmui`.",
-            replyTo: replyToMsgId
-        }).catch(() => {});
-        return;
+        const fileRef = Buffer.isBuffer(photo.fileReference)
+            ? photo.fileReference
+            : Buffer.from(photo.fileReference || []);
+        return {
+            mediaType: "photo",
+            supportsCaption: true,
+            fileId: typeof media.fileId === "string" ? media.fileId : undefined,
+            telegramId: String(photo.id),
+            accessHash: String(photo.accessHash ?? "0"),
+            fileReferenceBase64: fileRef.toString("base64"),
+            caption,
+            sourceChatId: chatId,
+            sourceMessageId
+        };
     }
 
-    const { text, buttons } = renderDmuiView("home", userId);
-    const sent: any = await botClient.sendMessage(replyTarget, { message: text, buttons }).catch(() => null);
-    if (sent?.id) {
-        activeDmuiSessions.set(userId, {
-            userId,
-            messageId: Number(sent.id),
-            chatId: String(userId),
-            currentView: "home",
-            viewHistory: [],
-            updatedAt: new Date()
+    if (media instanceof Api.MessageMediaDocument || media.className === "MessageMediaDocument") {
+        const doc = media.document;
+        if (!doc || doc instanceof Api.DocumentEmpty || doc.className === "DocumentEmpty") {
+            return null;
+        }
+
+        const attrs: any[] = Array.isArray(doc.attributes) ? doc.attributes : [];
+        let mediaType: SupportedDmMediaType = "document";
+        let fileName: string | undefined;
+
+        for (const attr of attrs) {
+            const cls = attr?.className || "";
+            if (attr instanceof Api.DocumentAttributeFilename || cls === "DocumentAttributeFilename") {
+                fileName = String(attr.fileName || "");
+            } else if (attr instanceof Api.DocumentAttributeSticker || cls === "DocumentAttributeSticker") {
+                mediaType = "sticker";
+            } else if (attr instanceof Api.DocumentAttributeAnimated || cls === "DocumentAttributeAnimated") {
+                mediaType = "animation";
+            } else if (attr instanceof Api.DocumentAttributeVideo || cls === "DocumentAttributeVideo") {
+                mediaType = attr.roundMessage ? "video_note" : "video";
+            } else if (attr instanceof Api.DocumentAttributeAudio || cls === "DocumentAttributeAudio") {
+                mediaType = attr.voice ? "voice" : "audio";
+            }
+        }
+
+        const mime = String(doc.mimeType || "").toLowerCase();
+        if (mediaType === "document") {
+            if (mime === "image/gif" || mime === "application/x-tgsticker") {
+                mediaType = mime === "image/gif" ? "animation" : "sticker";
+            } else if (mime.startsWith("video/")) {
+                mediaType = "video";
+            } else if (mime.startsWith("audio/")) {
+                mediaType = "audio";
+            }
+        }
+
+        const supportsCaption = mediaType !== "sticker" && mediaType !== "video_note";
+        const fileRef = Buffer.isBuffer(doc.fileReference)
+            ? doc.fileReference
+            : Buffer.from(doc.fileReference || []);
+
+        return {
+            mediaType,
+            supportsCaption,
+            fileId: typeof media.fileId === "string" ? media.fileId : undefined,
+            telegramId: String(doc.id),
+            accessHash: String(doc.accessHash ?? "0"),
+            fileReferenceBase64: fileRef.toString("base64"),
+            mimeType: doc.mimeType ? String(doc.mimeType) : undefined,
+            fileName,
+            caption: supportsCaption ? caption : undefined,
+            sourceChatId: chatId,
+            sourceMessageId
+        };
+    }
+
+    return null;
+}
+
+function buildInputMediaFromSaved(saved: SavedDmStartMedia): Api.TypeInputMedia {
+    const fileReference = Buffer.from(saved.fileReferenceBase64 || "", "base64");
+    if (saved.mediaType === "photo") {
+        return new Api.InputMediaPhoto({
+            id: new Api.InputPhoto({
+                id: bigInt(saved.telegramId),
+                accessHash: bigInt(saved.accessHash),
+                fileReference
+            })
         });
     }
+
+    return new Api.InputMediaDocument({
+        id: new Api.InputDocument({
+            id: bigInt(saved.telegramId),
+            accessHash: bigInt(saved.accessHash),
+            fileReference
+        })
+    });
 }
 
-async function handleDmuiInput(ctx: BotMessageContext): Promise<boolean> {
-    const session = activeDmuiSessions.get(ctx.senderId);
-    if (!session || !session.awaitingInput) return false;
+async function sendMediaByType(
+    bot: TelegramClient,
+    target: any,
+    saved: SavedDmStartMedia,
+    captionText?: string,
+    captionEntities?: Api.TypeMessageEntity[]
+): Promise<void> {
+    const effectiveCaption = saved.supportsCaption ? captionText || "" : "";
+    const effectiveEntities = saved.supportsCaption && effectiveCaption ? captionEntities : undefined;
 
-    const input = ctx.rawText;
-    if (input.toLowerCase() === "/cancel") {
-        session.awaitingInput = undefined;
-        const { text, buttons } = renderDmuiView(session.currentView, ctx.senderId);
-        await ctx.bot.editMessage(session.chatId, { message: session.messageId, text, buttons }).catch(() => {});
-        if (typeof ctx.message?.delete === "function") await ctx.message.delete({ revoke: true }).catch(() => {});
+    const dispatchInputMedia = async (mediaPayload: SavedDmStartMedia) => {
+        const inputMedia = buildInputMediaFromSaved(mediaPayload);
+        if (typeof (bot as any).sendFile === "function") {
+            await bot.sendFile(target, {
+                file: (mediaPayload.fileId || inputMedia) as any,
+                caption: effectiveCaption,
+                formattingEntities: effectiveEntities,
+                voiceNote: mediaPayload.mediaType === "voice",
+                videoNote: mediaPayload.mediaType === "video_note",
+                supportsStreaming: mediaPayload.mediaType === "video" || mediaPayload.mediaType === "animation",
+                forceDocument: mediaPayload.mediaType === "document"
+            });
+            return;
+        }
+
+        await bot.sendMessage(target, {
+            file: (mediaPayload.fileId || inputMedia) as any,
+            message: effectiveCaption,
+            formattingEntities: effectiveEntities
+        });
+    };
+
+    try {
+        await dispatchInputMedia(saved);
+    } catch (err: unknown) {
+        const msg = err instanceof Error ? err.message : String(err);
+        if (msg.includes("FILE_REFERENCE_EXPIRED") && saved.sourceChatId && saved.sourceMessageId) {
+            const refreshedMsgs: any = await bot
+                .getMessages(saved.sourceChatId, { ids: [saved.sourceMessageId] })
+                .catch(() => null);
+            const original = Array.isArray(refreshedMsgs) ? refreshedMsgs[0] : null;
+            const refreshed = original ? extractSupportedDmMedia(original, saved.sourceChatId) : null;
+            if (refreshed) {
+                refreshed.caption = saved.caption;
+                await setDmStartMedia(refreshed, "system_refresh").catch(() => {});
+                await dispatchInputMedia(refreshed);
+                return;
+            }
+        }
+        throw err;
+    }
+}
+
+async function loadUserStats(userId: string): Promise<{ balance: string; kills: string }> {
+    try {
+        const state = await MongoStore.collections.vault.db
+            .collection<Record<string, unknown>>("user_states")
+            .findOne({ userId });
+        if (state) {
+            return {
+                balance: state.balance !== undefined && state.balance !== null ? String(state.balance) : "0",
+                kills: state.kills !== undefined && state.kills !== null ? String(state.kills) : "0"
+            };
+        }
+    } catch {}
+    return { balance: "0", kills: "0" };
+}
+
+export async function sendConfiguredDmStartResponse(ctx: BotMessageContext): Promise<boolean> {
+    const config = await getDmStartConfig();
+    if (!config.media && !config.text) {
+        return false;
+    }
+
+    const stats = config.text ? await loadUserStats(ctx.senderId) : { balance: "0", kills: "0" };
+    const rendered = config.text
+        ? renderDmStartText(config.text, {
+              userId: ctx.senderId,
+              firstName: ctx.senderFirstName,
+              balance: stats.balance,
+              kills: stats.kills
+          })
+        : null;
+
+    if (config.media && rendered) {
+        if (config.media.supportsCaption && rendered.text.length <= MAX_TELEGRAM_CAPTION_LENGTH) {
+            await sendMediaByType(ctx.bot, ctx.replyTarget, config.media, rendered.text, rendered.entities);
+            return true;
+        }
+
+        await sendMediaByType(ctx.bot, ctx.replyTarget, config.media, config.media.caption);
+        await ctx.bot.sendMessage(ctx.replyTarget, {
+            message: rendered.text,
+            formattingEntities: rendered.entities,
+            parseMode: undefined
+        });
         return true;
     }
 
-    const field = session.awaitingInput.field;
-    if (field === "persona") {
-        await MongoStore.collections.vault.db.collection("sessions").updateOne(
-            { userId: ctx.senderId },
-            { $set: { customPersona: input, lastStateChange: new Date() } }
-        ).catch(() => {});
+    if (config.media) {
+        await sendMediaByType(ctx.bot, ctx.replyTarget, config.media, config.media.caption);
+        return true;
     }
 
-    session.awaitingInput = undefined;
-    const { text, buttons } = renderDmuiView(session.currentView, ctx.senderId);
-    await ctx.bot.editMessage(session.chatId, {
-        message: session.messageId,
-        text: `✅ **Updated ${field} successfully.**\n\n${text}`,
-        buttons
-    }).catch(() => {});
-    if (typeof ctx.message?.delete === "function") await ctx.message.delete({ revoke: true }).catch(() => {});
-    return true;
+    if (rendered) {
+        await ctx.bot.sendMessage(ctx.replyTarget, {
+            message: rendered.text,
+            formattingEntities: rendered.entities,
+            parseMode: undefined
+        });
+        return true;
+    }
+
+    return false;
+}
+
+export async function handleDmuiInput(ctx: BotMessageContext): Promise<boolean> {
+    if (!ctx.isPrivateChat || !isDmuiOwner(ctx.senderId)) {
+        return false;
+    }
+
+    const flow = await getActiveDmuiFlow(ctx.senderId);
+    if (!flow) {
+        return false;
+    }
+
+    const lowerCmd = ctx.rawText.toLowerCase();
+
+    if (lowerCmd === "/cancel" || lowerCmd.startsWith("/cancel@")) {
+        await clearDmuiFlow(ctx.senderId);
+        await ctx.bot.sendMessage(ctx.replyTarget, {
+            message: "❌ Configuration cancelled."
+        });
+        return true;
+    }
+
+    if (flow.mode === "TEXT") {
+        if (lowerCmd === "/default" || lowerCmd.startsWith("/default@")) {
+            await setDmStartText(null, ctx.senderId);
+            await clearDmuiFlow(ctx.senderId);
+            await ctx.bot.sendMessage(ctx.replyTarget, {
+                message: "✅ Default DM `/start` greeting restored."
+            });
+            return true;
+        }
+
+        const validation = validateDmStartText(ctx.rawText);
+        if (!validation.valid) {
+            await ctx.bot.sendMessage(ctx.replyTarget, {
+                message: `⚠️ ${validation.reason}`,
+                buttons: [[Button.inline("❌ Cancel", Buffer.from(`dmui:cancel:${flow.nonce}`))]]
+            });
+            return true;
+        }
+
+        await setDmStartText(ctx.rawText.trim(), ctx.senderId);
+        await clearDmuiFlow(ctx.senderId);
+        await ctx.bot.sendMessage(ctx.replyTarget, {
+            message: "✅ DM `/start` message text saved."
+        });
+        return true;
+    }
+
+    if (flow.mode === "MEDIA") {
+        const chatId = extractTelegramId(ctx.replyTarget) || ctx.senderId;
+        const parsedMedia = extractSupportedDmMedia(ctx.message, chatId);
+        if (!parsedMedia) {
+            await ctx.bot.sendMessage(ctx.replyTarget, {
+                message:
+                    "⚠️ Unsupported media type.\n\nPlease send a **Photo**, **GIF / Animation**, **Video**, **Sticker**, **Audio**, **Voice Note**, **Video Note**, or **Document**.",
+                buttons: [[Button.inline("❌ Cancel", Buffer.from(`dmui:cancel:${flow.nonce}`))]]
+            });
+            return true;
+        }
+
+        await setDmStartMedia(parsedMedia, ctx.senderId);
+        await clearDmuiFlow(ctx.senderId);
+        const captionNote = parsedMedia.caption ? " (with caption)" : "";
+        await ctx.bot.sendMessage(ctx.replyTarget, {
+            message: `✅ DM \`/start\` media saved (**${parsedMedia.mediaType}**${captionNote}).`
+        });
+        return true;
+    }
+
+    return false;
 }
 
 export function registerDmuiHandlers(): void {
     BotEvents.registerInterceptor(handleDmuiInput);
 
-    BotEvents.registerDmCommand("dmui", async (ctx) => {
-        await initializeDmui(ctx.bot, ctx.senderId, ctx.replyTarget, ctx.message?.id);
-    });
+    const rejectGroupOrChannel = async (ctx: BotMessageContext) => {
+        if (!isDmuiOwner(ctx.senderId)) {
+            await ctx.bot.sendMessage(ctx.replyTarget, {
+                message: "⛔ Permission denied. This command is restricted to the bot owner.",
+                replyTo: ctx.message?.id
+            });
+            return;
+        }
+        await ctx.bot.sendMessage(ctx.replyTarget, {
+            message: "⚠️ `/dmui` is available only in the owner's private DM with the bot.",
+            replyTo: ctx.message?.id
+        });
+    };
 
-    ButtonRouter.registerExact("open_dmui", async (ctx) => {
-        await initializeDmui(ctx.bot, ctx.userId, ctx.event?.peerId || ctx.userId);
+    BotEvents.registerGroupCommand("dmui", rejectGroupOrChannel);
+    BotEvents.registerChannelCommand("dmui", rejectGroupOrChannel);
+
+    BotEvents.registerDmCommand("dmui", async (ctx) => {
+        if (!ctx.isPrivateChat) {
+            await rejectGroupOrChannel(ctx);
+            return;
+        }
+
+        if (!isDmuiOwner(ctx.senderId)) {
+            await ctx.bot.sendMessage(ctx.replyTarget, {
+                message: "⛔ Permission denied. This command is restricted to the bot owner."
+            });
+            return;
+        }
+
+        await clearDmuiFlow(ctx.senderId);
+        const menu = buildDmuiMainMenu();
+        await ctx.bot.sendMessage(ctx.replyTarget, {
+            message: menu.text,
+            buttons: menu.buttons
+        });
     });
 
     ButtonRouter.registerPrefix("dmui:", async (ctx) => {
-        const rawData = Buffer.isBuffer(ctx.event?.data)
-            ? ctx.event.data.toString("utf-8")
-            : String(ctx.event?.data || ctx.event?.query?.data || "");
-
-        if (!isAuthorizedOperator(ctx.userId)) {
+        if (!isDmuiOwner(ctx.userId)) {
             if (typeof ctx.event?.answer === "function") {
-                await ctx.event.answer({ message: "Unauthorized action.", alert: true }).catch(() => {});
+                await ctx.event.answer({ message: "⛔ Permission denied.", alert: true }).catch(() => {});
             }
             return;
         }
 
-        let session = activeDmuiSessions.get(ctx.userId);
-        if (!session) {
-            session = {
-                userId: ctx.userId,
-                messageId: Number(ctx.event?.messageId || ctx.event?.id || 0),
-                chatId: ctx.userId,
-                currentView: "home",
-                viewHistory: [],
-                updatedAt: new Date()
-            };
-            activeDmuiSessions.set(ctx.userId, session);
+        const rawMsgId = ctx.event?.messageId ?? ctx.event?.query?.msgId;
+        const msgId = typeof rawMsgId === "number" ? rawMsgId : undefined;
+
+        if (ctx.data === "dmui:media") {
+            const flow = await startDmuiFlow(ctx.userId, "MEDIA", msgId);
+            await editMenuMessage(ctx.event, ctx.bot, DMUI_MEDIA_PROMPT, [
+                [Button.inline("❌ Cancel", Buffer.from(`dmui:cancel:${flow.nonce}`))]
+            ]);
+            return;
         }
 
-        const [, action, target] = rawData.split(":");
-        if (action === "close") {
-            activeDmuiSessions.delete(ctx.userId);
-            await editMenuMessage(ctx.event, ctx.bot, "🔒 **DMUI Control Panel closed.** Send `/dmui` to reopen.", []);
+        if (ctx.data === "dmui:text") {
+            const flow = await startDmuiFlow(ctx.userId, "TEXT", msgId);
+            await editMenuMessage(ctx.event, ctx.bot, DMUI_TEXT_PROMPT, [
+                [Button.inline("❌ Cancel", Buffer.from(`dmui:cancel:${flow.nonce}`))]
+            ]);
             return;
         }
-        if (action === "back") {
-            const prev = session.viewHistory.pop() || "home";
-            session.currentView = prev;
-            session.awaitingInput = undefined;
-            const { text, buttons } = renderDmuiView(prev, ctx.userId);
-            await editMenuMessage(ctx.event, ctx.bot, text, buttons);
-            return;
-        }
-        if (action === "cancel_input") {
-            session.awaitingInput = undefined;
-            const { text, buttons } = renderDmuiView(session.currentView || "home", ctx.userId);
-            await editMenuMessage(ctx.event, ctx.bot, text, buttons);
-            return;
-        }
-        if (action === "view" && target) {
-            if (session.currentView !== target) {
-                session.viewHistory.push(session.currentView);
-                session.currentView = target;
+
+        if (ctx.data.startsWith("dmui:cancel:")) {
+            const nonce = ctx.data.slice("dmui:cancel:".length);
+            const active = await getActiveDmuiFlow(ctx.userId);
+            if (!active || active.nonce !== nonce) {
+                if (typeof ctx.event?.answer === "function") {
+                    await ctx.event.answer({ message: "This menu has expired or already closed.", alert: true }).catch(() => {});
+                }
+                return;
             }
-            session.awaitingInput = undefined;
-            const { text, buttons } = renderDmuiView(target, ctx.userId);
-            await editMenuMessage(ctx.event, ctx.bot, text, buttons);
+
+            await clearDmuiFlow(ctx.userId);
+            await editMenuMessage(ctx.event, ctx.bot, "❌ Configuration cancelled.", []);
             return;
         }
-        if (action === "input" && target) {
-            session.awaitingInput = { field: target };
-            const { text, buttons } = renderDmuiView("awaiting_input", ctx.userId, { field: target });
-            await editMenuMessage(ctx.event, ctx.bot, text, buttons);
-            return;
-        }
-        if (action === "action") {
-            if (target === "clear_memory") {
-                await MongoStore.collections.vault.db.collection("user_memories").deleteMany({ userId: ctx.userId }).catch(() => {});
-                if (typeof ctx.event?.answer === "function") await ctx.event.answer({ message: "Memory wiped.", alert: false }).catch(() => {});
-            } else if (target === "list_vault") {
-                const count = await MongoStore.collections.vault.db.collection("vault").countDocuments({ userId: ctx.userId }).catch(() => 0);
-                if (typeof ctx.event?.answer === "function") await ctx.event.answer({ message: `Vault contains ${count} items.`, alert: true }).catch(() => {});
-            }
-        }
+
+        logger.warn("dmui", "unknown_callback_ignored", { data: ctx.data, userId: ctx.userId });
     });
 }

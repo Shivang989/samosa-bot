@@ -12,6 +12,7 @@ class BotEventDispatcher {
     private interceptors: BotInputInterceptor[] = [];
     private dmCommands: Map<string, BotSlashHandler> = new Map();
     private groupCommands: Map<string, BotSlashHandler> = new Map();
+    private channelCommands: Map<string, BotSlashHandler> = new Map();
 
     public registerInterceptor(interceptor: BotInputInterceptor): void {
         this.interceptors.push(interceptor);
@@ -25,13 +26,18 @@ class BotEventDispatcher {
         this.groupCommands.set(command.toLowerCase().replace(/^\//, ""), handler);
     }
 
+    public registerChannelCommand(command: string, handler: BotSlashHandler): void {
+        this.channelCommands.set(command.toLowerCase().replace(/^\//, ""), handler);
+    }
+
     public async handleMessageEvent(event: any, bot: TelegramClient): Promise<void> {
         try {
             const message = event?.message;
             if (!message || message.out) return;
 
             const rawText = String(message.text || message.message || "").trim();
-            if (!rawText) return;
+            const hasMedia = Boolean(message.media);
+            if (!rawText && !hasMedia) return;
 
             const sender = typeof message.getSender === "function" ? await message.getSender().catch(() => null) : null;
 
@@ -41,14 +47,24 @@ class BotEventDispatcher {
                 message.peerId instanceof Api.PeerUser
             );
 
-            const isGroupOrChannel =
+            const isChannelPeer =
+                message.peerId?.className === "PeerChannel" ||
+                message.peerId instanceof Api.PeerChannel;
+
+            const isGroupChat =
                 !isPrivateChat &&
                 Boolean(
                     message.isGroup ||
-                    message.isChannel ||
                     message.peerId?.className === "PeerChat" ||
-                    message.peerId?.className === "PeerChannel"
+                    message.peerId instanceof Api.PeerChat
                 );
+
+            const isChannelChat =
+                !isPrivateChat &&
+                !isGroupChat &&
+                Boolean(message.isChannel || isChannelPeer);
+
+            const isGroupOrChannel = !isPrivateChat && (isGroupChat || isChannelChat);
 
             const senderId = isGroupOrChannel
                 ? extractTelegramId(message.senderId) ||
@@ -59,13 +75,13 @@ class BotEventDispatcher {
                   extractTelegramId(message.peerId) ||
                   extractTelegramId(sender?.id);
 
-            if (!senderId) return;
-
             const replyTarget =
                 (typeof event.getInputChat === "function" ? await event.getInputChat().catch(() => null) : null) ||
                 message.chatId ||
                 message.peerId ||
                 senderId;
+
+            if (!senderId && !isChannelChat) return;
 
             const ctx: BotMessageContext = {
                 message,
@@ -74,6 +90,8 @@ class BotEventDispatcher {
                 senderFirstName: String(sender?.firstName || "there"),
                 senderUsername: sender?.username ? String(sender.username) : undefined,
                 isPrivateChat,
+                isGroupChat,
+                isChannelChat,
                 isGroupOrChannel,
                 rawText,
                 replyTarget
@@ -81,7 +99,19 @@ class BotEventDispatcher {
 
             const slashMatch = rawText.match(/^\/([a-zA-Z0-9_]+)(?:@\w+)?(?:\s+(.*))?$/s);
 
-            if (isGroupOrChannel) {
+            if (isChannelChat) {
+                if (slashMatch) {
+                    const cmdName = slashMatch[1].toLowerCase();
+                    const argText = (slashMatch[2] || "").trim();
+                    const channelHandler = this.channelCommands.get(cmdName) || this.groupCommands.get(cmdName);
+                    if (channelHandler) {
+                        await channelHandler(ctx, argText);
+                    }
+                }
+                return;
+            }
+
+            if (isGroupChat) {
                 if (slashMatch) {
                     const cmdName = slashMatch[1].toLowerCase();
                     const argText = (slashMatch[2] || "").trim();
@@ -96,6 +126,16 @@ class BotEventDispatcher {
             if (slashMatch) {
                 const cmdName = slashMatch[1].toLowerCase();
                 const argText = (slashMatch[2] || "").trim();
+
+                // Allow active flow interceptors to handle /default or /cancel when a flow is active
+                if (cmdName === "default" || cmdName === "cancel") {
+                    for (const interceptor of this.interceptors) {
+                        const handled = await interceptor(ctx);
+                        if (handled) return;
+                    }
+                    if (cmdName === "default") return;
+                }
+
                 const dmHandler = this.dmCommands.get(cmdName);
                 if (dmHandler) {
                     await dmHandler(ctx, argText);
