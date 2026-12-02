@@ -1,7 +1,7 @@
 import { Api, TelegramClient } from "telegram";
 import { MongoStore } from "../../data/mongo/client";
 import { SpeedEngine } from "../../speed/engine";
-import { registerIncomingHook } from "../../telegram/router/commands";
+import { parseUserCommandTrigger, registerIncomingHook } from "../../telegram/router/commands";
 import { extractTelegramId, SessionIdentity, UserCommandPayload } from "../../telegram/types";
 import { handleTaskConfirmation, runAgentTask } from "./agent";
 import { generateLlmResponse } from "./llm";
@@ -88,7 +88,8 @@ async function handleAssistIncoming(
 
     if (message?.out) {
         if (message?.id && automatedOutgoingIds.has(`${userId}_${message.id}`)) return;
-        if (!rawText.startsWith(".")) lastManualActivity.set(userId, Date.now());
+        const parsedTrigger = parseUserCommandTrigger(rawText);
+        if (!parsedTrigger || !SpeedEngine.registry.resolve(parsedTrigger.canonicalCommand)) lastManualActivity.set(userId, Date.now());
         if (rawText) {
             const handledConfirm = await handleTaskConfirmation(message, client, userId, rawText).catch(() => false);
             if (handledConfirm) return;

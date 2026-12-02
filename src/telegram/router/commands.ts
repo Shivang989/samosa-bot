@@ -12,6 +12,36 @@ import {
 const outgoingHooks: OutgoingMessageHook[] = [];
 const incomingHooks: IncomingMessageHook[] = [];
 
+const USER_COMMAND_PREFIX_REGEX = /^[.#]([a-zA-Z][a-zA-Z0-9_]*)(?=\s|$)/;
+
+export interface ParsedUserCommand {
+    prefix: "." | "#";
+    canonicalCommand: string;
+    normalizedArgs: string[];
+    normalizedRawText: string;
+}
+
+export function parseUserCommandTrigger(rawText: string): ParsedUserCommand | null {
+    const trimmed = String(rawText || "").trim();
+    const match = trimmed.match(USER_COMMAND_PREFIX_REGEX);
+    if (!match) {
+        return null;
+    }
+
+    const prefix = trimmed[0] as "." | "#";
+    const canonicalCommand = `.${match[1].toLowerCase()}`;
+    const args = trimmed.split(/\s+/);
+    const normalizedArgs = [canonicalCommand, ...args.slice(1)];
+    const normalizedRawText = `${canonicalCommand}${trimmed.slice(match[0].length)}`;
+
+    return {
+        prefix,
+        canonicalCommand,
+        normalizedArgs,
+        normalizedRawText
+    };
+}
+
 export function registerOutgoingHook(hook: OutgoingMessageHook): void {
     outgoingHooks.push(hook);
 }
@@ -34,13 +64,11 @@ export async function dispatchUserCommand(
     identity: SessionIdentity,
     receivedAtNs: bigint
 ): Promise<DispatchOutcome | null> {
-    const rawText = String(message?.text || message?.message || "").trim();
-    if (!rawText.startsWith(".")) {
+    const parsed = parseUserCommandTrigger(String(message?.text || message?.message || ""));
+    if (!parsed) {
         return null;
     }
 
-    const args = rawText.split(/\s+/);
-    const command = args[0].toLowerCase();
     const chatId = extractTelegramId(message?.chatId || message?.peerId) || identity.userId;
 
     const payload: UserCommandPayload = {
@@ -50,9 +78,9 @@ export async function dispatchUserCommand(
     };
 
     const outcome = await SpeedEngine.execute({
-        command,
-        args,
-        rawText,
+        command: parsed.canonicalCommand,
+        args: parsed.normalizedArgs,
+        rawText: parsed.normalizedRawText,
         userId: identity.userId,
         chatId,
         role: identity.role,

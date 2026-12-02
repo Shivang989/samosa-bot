@@ -38,6 +38,11 @@ export interface RegisteredCommand {
     handler: SpeedCommandHandler;
 }
 
+export function normalizeCommandTrigger(trigger: string): string {
+    const cleaned = trigger.toLowerCase().trim();
+    return cleaned.replace(/^#([a-z][a-z0-9_]*)$/, ".$1");
+}
+
 export class CommandRegistry {
     private commands: Map<string, RegisteredCommand> = new Map();
 
@@ -56,7 +61,7 @@ export class CommandRegistry {
     }
 
     public resolve(trigger: string): RegisteredCommand | undefined {
-        return this.commands.get(trigger.toLowerCase().trim());
+        return this.commands.get(normalizeCommandTrigger(trigger));
     }
 
     public enforcePermission(definition: RegisteredCommand, actorRole: RequiredRole): void {

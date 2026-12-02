@@ -5,7 +5,8 @@ import { SpeedEngine } from "../../speed/engine";
 import {
     dispatchUserCommand,
     getIncomingHooks,
-    getOutgoingHooks
+    getOutgoingHooks,
+    parseUserCommandTrigger
 } from "../router/commands";
 import { extractTelegramId, SessionIdentity } from "../types";
 
@@ -34,7 +35,7 @@ export function attachUserClientEvents(
             }
 
             const rawText = String(message.text || message.message || "").trim();
-            if (rawText.startsWith(".")) {
+            if (parseUserCommandTrigger(rawText)) {
                 await dispatchUserCommand(message, client, identity, receivedAtNs);
             }
             return;
