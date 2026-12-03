@@ -1,177 +1,40 @@
-import crypto from "crypto";
-import { CountryCode, isSupportedCountry } from "libphonenumber-js";
+import { CountryCode, getCountryCallingCode, isSupportedCountry } from "libphonenumber-js/max";
 import { TelegramClient } from "telegram";
 import { Button } from "telegram/tl/custom/button";
 import { ENV } from "../../config/env";
 import { logger } from "../../core/logger";
-import { MongoStore } from "../../data/mongo/client";
-import { PostgresStore } from "../../data/postgres/client";
-import { usersPostgresRepo } from "../../data/postgres/repos/users.repo";
-import { RedisPool } from "../../data/redis/clients";
-import { redisFlow } from "../../data/redis/flow";
-import { redisLocks } from "../../data/redis/locks";
-import { encryptField } from "../../security/encrypt";
 import { BotEvents } from "../../telegram/bot/events";
 import { ButtonRouter } from "../../telegram/router/buttons";
 import { BotMessageContext } from "../../telegram/types";
-import { UserAccounts } from "../../telegram/user/accounts";
 import { buildMainDashboard, editMenuMessage } from "../menus/screens";
+import { applyKeypadAction, buildOtpVerificationScreen } from "./code-input";
+import { createLoginClient, requestTelegramOtp, verifyTelegramOtp } from "./code-request";
+import { attemptResendVerificationCode } from "./code-resend";
 import {
-    COMMON_COUNTRY_OPTIONS,
-    maskPhoneNumber,
-    normalizeInternationalPhone
-} from "./phone";
+    formatCountryLabel,
+    getCountryByIso,
+    paginateCountries
+} from "./country";
+import { formatRemainingTime, mapTelegramAuthError } from "./errors";
+import { maskPhoneNumber, normalizeInternationalPhone } from "./phone-parser";
+import { buildPhoneReviewCard } from "./phone-review";
+import { startQrLoginSession } from "./qr-login";
+import { buildRateLimitCooldownMessage, loginRateLimiter } from "./rate-limit";
+import { saveAndActivateUserSession } from "./session-save";
 import {
-    createLoginClient,
-    fetchTwoFaHint,
-    formatRemainingTime,
-    mapTelegramAuthError,
-    OtpDeliveryDetails,
-    requestTelegramOtp,
-    resendTelegramOtp,
-    verifyTelegramOtp,
-    verifyTelegramTwoFa
-} from "./telegram";
+    acquireLoginMutex,
+    ActiveLoginSession,
+    createFreshLoginSession,
+    getActiveLoginStateForTest,
+    loadLoginSession,
+    persistLoginSession,
+    releaseLoginMutex,
+    terminateLoginSession
+} from "./state";
+import { fetchTwoFaHint, verifyTelegramTwoFa } from "./two-step";
 
-export type LoginStep =
-    | "AWAITING_PHONE"
-    | "AWAITING_COUNTRY_CONFIRMATION"
-    | "AWAITING_OTP"
-    | "AWAITING_2FA";
-
-export interface ActiveLoginState {
-    userId: string;
-    nonce: string;
-    state: LoginStep;
-    clientInstance?: TelegramClient;
-    promptMessageId?: number;
-    pendingDigits?: string;
-    phoneNumber?: string;
-    maskedPhone?: string;
-    countryIso?: CountryCode;
-    phoneCodeHash?: string;
-    delivery?: OtpDeliveryDetails;
-    resendAvailableAt?: number;
-    isProcessing?: boolean;
-    lastActiveAt: Date;
-}
-
-interface PersistedRedisLoginMeta {
-    userId: string;
-    nonce: string;
-    state: LoginStep;
-    promptMessageId?: number;
-    pendingDigits?: string;
-    phoneNumber?: string;
-    maskedPhone?: string;
-    countryIso?: CountryCode;
-    resendAvailableAt?: number;
-    canResend?: boolean;
-    updatedAt: number;
-}
-
-const LOGIN_FLOW_TTL_SECONDS = 600;
-const loginStates: Map<string, ActiveLoginState> = new Map();
-const localStepLocks: Set<string> = new Set();
-
-async function acquireStepLock(lockKey: string, ttlSeconds: number): Promise<boolean> {
-    if (localStepLocks.has(lockKey)) {
-        return false;
-    }
-    localStepLocks.add(lockKey);
-    if (RedisPool.getClient("limit")) {
-        const ok = await acquireStepLock(lockKey, ttlSeconds);
-        if (!ok) {
-            localStepLocks.delete(lockKey);
-            return false;
-        }
-    }
-    return true;
-}
-
-async function releaseStepLock(lockKey: string): Promise<void> {
-    localStepLocks.delete(lockKey);
-    if (RedisPool.getClient("limit")) {
-        await releaseStepLock(lockKey);
-    }
-}
-
-function redisLoginKey(userId: string): string {
-    return `login:${userId}`;
-}
-
-async function syncLoginMetaToRedis(state: ActiveLoginState): Promise<void> {
-    const meta: PersistedRedisLoginMeta = {
-        userId: state.userId,
-        nonce: state.nonce,
-        state: state.state,
-        promptMessageId: state.promptMessageId,
-        pendingDigits: state.pendingDigits,
-        phoneNumber: state.phoneNumber,
-        maskedPhone: state.maskedPhone,
-        countryIso: state.countryIso,
-        resendAvailableAt: state.resendAvailableAt,
-        canResend: state.delivery?.canResend,
-        updatedAt: Date.now()
-    };
-    await redisFlow.setFlowState(redisLoginKey(state.userId), meta, LOGIN_FLOW_TTL_SECONDS);
-}
-
-async function getLoginStateWithRecovery(userId: string): Promise<ActiveLoginState | undefined> {
-    const existing = loginStates.get(userId);
-    if (existing) {
-        if (Date.now() - existing.lastActiveAt.getTime() > LOGIN_FLOW_TTL_SECONDS * 1000) {
-            await clearLoginState(userId);
-            return undefined;
-        }
-        return existing;
-    }
-
-    const redisMeta = await redisFlow.getFlowState<PersistedRedisLoginMeta>(redisLoginKey(userId));
-    if (!redisMeta) {
-        return undefined;
-    }
-
-    // Recovered after restart/worker handoff: live MTProto client is gone, so safely reset to AWAITING_PHONE
-    const recovered: ActiveLoginState = {
-        userId,
-        nonce: redisMeta.nonce || crypto.randomBytes(6).toString("hex"),
-        state:
-            redisMeta.state === "AWAITING_COUNTRY_CONFIRMATION"
-                ? "AWAITING_COUNTRY_CONFIRMATION"
-                : "AWAITING_PHONE",
-        promptMessageId: redisMeta.promptMessageId,
-        pendingDigits: redisMeta.pendingDigits,
-        maskedPhone: redisMeta.maskedPhone,
-        countryIso: redisMeta.countryIso,
-        lastActiveAt: new Date(redisMeta.updatedAt || Date.now())
-    };
-    loginStates.set(userId, recovered);
-    return recovered;
-}
-
-export function getActiveLoginStateForTest(userId: string): ActiveLoginState | undefined {
-    return loginStates.get(userId);
-}
-
-export async function clearLoginState(userId: string): Promise<void> {
-    const state = loginStates.get(userId);
-    if (state?.clientInstance) {
-        await state.clientInstance.disconnect().catch(() => {});
-    }
-    loginStates.delete(userId);
-    await redisFlow.clearFlowState(redisLoginKey(userId));
-}
-
-// Reap abandoned login sessions periodically to prevent leaked sockets
-setInterval(() => {
-    const now = Date.now();
-    for (const [uid, st] of loginStates.entries()) {
-        if (now - st.lastActiveAt.getTime() > LOGIN_FLOW_TTL_SECONDS * 1000) {
-            void clearLoginState(uid);
-        }
-    }
-}, 60_000).unref();
+export { clearLoginState } from "./state-compat";
+export { getActiveLoginStateForTest };
 
 async function deleteSensitiveMessage(message: any, botClient: TelegramClient): Promise<void> {
     try {
@@ -198,14 +61,14 @@ async function notifyOwnersOfApiCredentialIssue(botClient: TelegramClient, reaso
 async function updateAuthPrompt(
     botClient: TelegramClient,
     targetPeer: any,
-    userState: ActiveLoginState,
+    session: ActiveLoginSession,
     text: string,
     buttons: ReturnType<typeof Button.inline>[][]
 ): Promise<void> {
-    if (userState.promptMessageId && typeof userState.promptMessageId === "number") {
+    if (session.promptMessageId && typeof session.promptMessageId === "number") {
         try {
             await botClient.editMessage(targetPeer, {
-                message: userState.promptMessageId,
+                message: session.promptMessageId,
                 text,
                 buttons
             });
@@ -215,7 +78,8 @@ async function updateAuthPrompt(
     try {
         const sent: any = await botClient.sendMessage(targetPeer, { message: text, buttons });
         if (sent?.id && typeof sent.id === "number") {
-            userState.promptMessageId = sent.id;
+            session.promptMessageId = sent.id;
+            await persistLoginSession(session);
         }
     } catch (err: unknown) {
         const errMsg = err instanceof Error ? err.message : String(err);
@@ -224,269 +88,259 @@ async function updateAuthPrompt(
                 const plainText = text.replace(/\*\*|`/g, "");
                 const sent: any = await botClient.sendMessage(targetPeer, { message: plainText, buttons });
                 if (sent?.id && typeof sent.id === "number") {
-                    userState.promptMessageId = sent.id;
+                    session.promptMessageId = sent.id;
+                    await persistLoginSession(session);
                 }
-                return;
-            } catch (retryErr: unknown) {
-                logger.error("login_flow", "prompt_send_failed", {
-                    message: retryErr instanceof Error ? retryErr.message : String(retryErr)
-                });
-                return;
-            }
+            } catch {}
         }
-        logger.error("login_flow", "prompt_send_failed", { message: errMsg });
     }
 }
 
-function buildOtpPromptMessage(
-    maskedPhone: string,
-    delivery: OtpDeliveryDetails,
-    resent = false
-): {
+function buildPhoneInputScreen(session: ActiveLoginSession, errorNotice?: string): {
     text: string;
     buttons: ReturnType<typeof Button.inline>[][];
 } {
-    const header = resent ? "📩 **Verification Code Resent!**" : "📩 **Verification Code Requested!**";
-    const lines = [
-        header,
-        "━━━━━━━━━━━━━━━━━━━━━━",
-        `• **Phone:** \`${maskedPhone}\``,
-        `• **Delivery Method:** ${delivery.label}`,
-        "",
-        delivery.instructions
-    ];
+    const selectedMeta = getCountryByIso(session.countryIso);
+    const lines = ["🔐 **Connect Telegram Account**", "━━━━━━━━━━━━━━━━━━━━━━"];
 
-    if (delivery.canResend && delivery.nextChannelLabel) {
-        const waitNote = delivery.timeoutSeconds
-            ? ` (available in ${formatRemainingTime(delivery.timeoutSeconds)})`
-            : "";
-        lines.push("", `ℹ️ **Next Delivery Option:** ${delivery.nextChannelLabel}${waitNote}`);
+    if (selectedMeta) {
+        lines.push(`• **Selected Country:** ${formatCountryLabel(selectedMeta)}`);
+    } else {
+        lines.push("• **Country:** Auto-detect from international code (`+` / `00`) or select below");
+    }
+
+    if (errorNotice) {
+        lines.push("", `⚠️ ${errorNotice}`);
     }
 
     lines.push(
         "",
-        "🎁 Send the code with spaces between digits:",
-        "• `1 3 3 4 5` or `12 345` or `1-2-3-4-5`"
+        selectedMeta
+            ? `Send your mobile number for **${selectedMeta.name}** (national or \`+${selectedMeta.callingCode}\` format):`
+            : "Send your mobile number with international calling code (e.g., `+91 98765 43210`, `+1 650 253 0000`, `+44 7911 123456`), or choose your country:",
+        "",
+        "🔒 _Connecting authorizes Samosa to operate your Telegram account under its user session permissions. Your messages are auto-deleted._"
     );
 
-    const buttons: ReturnType<typeof Button.inline>[][] = [];
-    if (delivery.canResend) {
-        buttons.push([Button.inline("🔄 Resend Code", Buffer.from("auth_resend"))]);
-    }
-    buttons.push([Button.inline("❌ Cancel", Buffer.from("auth_cancel"))]);
+    const buttons: ReturnType<typeof Button.inline>[][] = [
+        [Button.inline("🌍 Select / Search Country", Buffer.from(`auth_countries:${session.nonce}:0`))],
+        [Button.inline("📱 Connect with QR", Buffer.from(`auth_qr:${session.nonce}`))],
+        [Button.inline("❌ Cancel", Buffer.from("auth_cancel"))]
+    ];
 
-    return {
-        text: lines.join("\n"),
-        buttons
-    };
+    return { text: lines.join("\n"), buttons };
 }
 
-function buildCountryClarificationPrompt(
-    maskedDigits: string,
-    nonce: string
+function buildCountrySelectorScreen(
+    session: ActiveLoginSession,
+    page = 0,
+    query = ""
 ): {
     text: string;
     buttons: ReturnType<typeof Button.inline>[][];
 } {
-    const text = [
-        "📱 **Please confirm your phone number**",
+    const paged = paginateCountries(query, page, 8);
+    const lines = [
+        "🌍 **Select Your Country / Region**",
+        "━━━━━━━━━━━━━━━━━━━━━━",
+        paged.query
+            ? `• **Search Filter:** \`${paged.query}\` (${paged.totalItems} match${paged.totalItems === 1 ? "" : "es"})`
+            : `• **Showing:** Page ${paged.page + 1} of ${paged.totalPages} (${paged.totalItems} countries)`,
         "",
-        "I couldn't confidently identify the country code.",
-        `Detected number: \`${maskedDigits}\``,
-        "",
-        "Please send your complete number with the country code (e.g., `+91 98765 43210`), or select your country below:"
-    ].join("\n");
+        "Tap a country below, or **type a country name, ISO code (e.g., `IN`, `DE`), or calling code (e.g., `+237`)** in chat:"
+    ];
 
-    const rows: ReturnType<typeof Button.inline>[][] = [];
-    for (let i = 0; i < COMMON_COUNTRY_OPTIONS.length; i += 2) {
-        const pair = COMMON_COUNTRY_OPTIONS.slice(i, i + 2).map((opt) =>
-            Button.inline(opt.label, Buffer.from(`auth_country:${nonce}:${opt.iso}`))
+    const buttons: ReturnType<typeof Button.inline>[][] = [];
+    for (let i = 0; i < paged.items.length; i += 2) {
+        const row = paged.items.slice(i, i + 2).map((c) =>
+            Button.inline(formatCountryLabel(c), Buffer.from(`auth_pick_country:${session.nonce}:${c.iso}`))
         );
-        rows.push(pair);
+        buttons.push(row);
     }
-    rows.push([Button.inline("❌ Cancel", Buffer.from("auth_cancel"))]);
 
-    return { text, buttons: rows };
+    const navRow: ReturnType<typeof Button.inline>[] = [];
+    if (paged.page > 0) {
+        navRow.push(Button.inline("⬅️ Prev", Buffer.from(`auth_countries:${session.nonce}:${paged.page - 1}`)));
+    }
+    if (paged.page + 1 < paged.totalPages) {
+        navRow.push(Button.inline("Next ➡️", Buffer.from(`auth_countries:${session.nonce}:${paged.page + 1}`)));
+    }
+    if (navRow.length > 0) {
+        buttons.push(navRow);
+    }
+
+    if (paged.query) {
+        buttons.push([Button.inline("🔄 Clear Search Filter", Buffer.from(`auth_countries:${session.nonce}:0`))]);
+    }
+
+    buttons.push([
+        Button.inline("⌨️ Enter Number Directly", Buffer.from(`auth_change_num:${session.nonce}`)),
+        Button.inline("❌ Cancel", Buffer.from("auth_cancel"))
+    ]);
+
+    return { text: lines.join("\n"), buttons };
 }
 
-async function persistConnectedSession(params: {
-    userId: string;
-    firstName: string;
-    username?: string;
-    encryptedSession: string;
-    encryptedPhone?: string;
-}): Promise<void> {
-    const role = UserAccounts.resolveRole(params.userId);
-    if (PostgresStore.isPrimaryReady()) {
-        await usersPostgresRepo.upsertUser(params.userId, params.firstName, params.username, role).catch(() => {});
-        await usersPostgresRepo
-            .upsertSession(params.userId, params.encryptedSession, "CONNECTED", params.encryptedPhone)
-            .catch(() => {});
-    }
-    const doc: Record<string, unknown> = {
-        userId: params.userId,
-        sessionString: params.encryptedSession,
-        firstName: params.firstName,
-        username: params.username || "",
-        role,
-        status: "CONNECTED",
-        lastConnectedAt: new Date(),
-        lastStateChange: new Date(),
-        lastError: null,
-        reconnectAttempts: 0
-    };
-    if (params.encryptedPhone) {
-        doc.phoneNumber = params.encryptedPhone;
-    }
-    try {
-        await MongoStore.collections.vault.db
-            .collection("sessions")
-            .updateOne({ userId: params.userId }, { $set: doc }, { upsert: true });
-    } catch {}
-}
-
-async function completeSuccessfulLogin(
-    userState: ActiveLoginState,
+async function finalizeAuthorizedAccount(
+    session: ActiveLoginSession,
     botClient: TelegramClient,
     expectedUserId: string,
     replyPeer: any
 ): Promise<void> {
-    const authenticatedClient = userState.clientInstance!;
+    const authenticatedClient = session.clientInstance!;
     try {
         const me: any = await authenticatedClient.getMe();
         const authenticatedId = String(me.id).trim();
         if (authenticatedId !== String(expectedUserId).trim()) {
-            await clearLoginState(expectedUserId);
+            await terminateLoginSession(expectedUserId, "AUTHENTICATION_FAILED");
             await updateAuthPrompt(
                 botClient,
                 replyPeer,
-                userState,
+                session,
                 `🚨 **Account Mismatch:** Logged into \`${authenticatedId}\`, expected \`${expectedUserId}\`. Aborted.`,
                 [[Button.inline("🔙 Back to Dashboard", Buffer.from("menu_home"))]]
             );
             return;
         }
+
         const rawSessionString = String((authenticatedClient.session as unknown as { save(): string }).save() || "");
         if (!rawSessionString) {
             throw new Error("Generated session string was empty.");
         }
 
-        const encryptedSession = encryptField(rawSessionString);
-        const encryptedPhone = userState.phoneNumber ? encryptField(userState.phoneNumber) : undefined;
         const firstName = String(me.firstName || "User");
         const username = me.username ? String(me.username) : undefined;
 
-        await persistConnectedSession({
+        await saveAndActivateUserSession({
             userId: authenticatedId,
             firstName,
             username,
-            encryptedSession,
-            encryptedPhone
+            rawSessionString,
+            e164Phone: session.e164Phone
         });
-        await authenticatedClient.disconnect().catch(() => {});
-        loginStates.delete(expectedUserId);
-        await redisFlow.clearFlowState(redisLoginKey(expectedUserId));
 
-        await UserAccounts.startSession({
-            userId: authenticatedId,
-            sessionString: encryptedSession,
-            firstName,
-            username
-        });
+        await terminateLoginSession(expectedUserId, "SUCCESS");
 
         const { text, buttons } = buildMainDashboard({
             userId: authenticatedId,
             firstName,
             username
         });
+
         await updateAuthPrompt(
             botClient,
             replyPeer,
-            userState,
-            `✅ **Connected!** Session encrypted & credentials deleted from chat.\n\n${text}`,
+            session,
+            `✅ **Connected!** Session encrypted (AES-256-GCM) & verified.\n\n${text}`,
             buttons
         );
     } catch (err: unknown) {
         const msg = err instanceof Error ? err.message : String(err);
-        await clearLoginState(expectedUserId);
+        await terminateLoginSession(expectedUserId, "AUTHENTICATION_FAILED");
         await updateAuthPrompt(
             botClient,
             replyPeer,
-            userState,
+            session,
             `❌ **Session Activation Error:** ${msg}`,
             [[Button.inline("🔙 Back to Dashboard", Buffer.from("menu_home"))]]
         );
     }
 }
 
-async function initiateOtpRequestForValidatedNumber(
+async function dispatchCodeRequestForReviewedPhone(
     botClient: TelegramClient,
     targetPeer: any,
-    userState: ActiveLoginState,
-    e164Phone: string,
-    maskedPhone: string,
-    countryIso?: CountryCode
+    session: ActiveLoginSession
 ): Promise<void> {
-    const cancelButtons = [[Button.inline("❌ Cancel", Buffer.from("auth_cancel"))]];
+    if (!session.e164Phone) {
+        return;
+    }
 
-    // Prevent concurrent duplicate OTP requests for the same user
-    const lockKey = `login_send:${userState.userId}`;
-    const locked = await acquireStepLock(lockKey, 15);
+    const lockKey = `login_send:${session.userId}`;
+    const locked = await acquireLoginMutex(lockKey, 15);
     if (!locked) {
         return;
     }
 
-    userState.isProcessing = true;
-    await updateAuthPrompt(
-        botClient,
-        targetPeer,
-        userState,
-        `⏳ **Connecting to Telegram & requesting code for \`${maskedPhone}\`...**`,
-        cancelButtons
-    );
+    const cancelButtons = [[Button.inline("❌ Cancel", Buffer.from("auth_cancel"))]];
 
-    let tempClient: TelegramClient | null = null;
     try {
-        if (userState.clientInstance) {
-            await userState.clientInstance.disconnect().catch(() => {});
-            userState.clientInstance = undefined;
-        }
-
-        tempClient = await createLoginClient();
-        const otpRes = await requestTelegramOtp(tempClient, e164Phone);
-
-        userState.phoneNumber = e164Phone;
-        userState.maskedPhone = maskedPhone;
-        userState.countryIso = countryIso;
-        userState.pendingDigits = undefined;
-        userState.clientInstance = tempClient;
-        userState.lastActiveAt = new Date();
-
-        if (otpRes.alreadyAuthorized) {
-            userState.isProcessing = false;
-            await completeSuccessfulLogin(userState, botClient, userState.userId, targetPeer);
+        const rl = await loginRateLimiter.checkAndConsumeCodeRequest(session.userId, session.e164Phone);
+        if (!rl.allowed && rl.remainingSeconds) {
+            session.state = "RATE_LIMITED";
+            await persistLoginSession(session);
+            await updateAuthPrompt(
+                botClient,
+                targetPeer,
+                session,
+                buildRateLimitCooldownMessage(rl.remainingSeconds),
+                [[Button.inline("🔙 Back to Dashboard", Buffer.from("menu_home"))]]
+            );
             return;
         }
 
-        userState.phoneCodeHash = otpRes.phoneCodeHash;
-        userState.delivery = otpRes.delivery;
-        userState.resendAvailableAt =
+        session.isProcessing = true;
+        session.state = "REQUESTING_CODE";
+        const maskedPhone = session.maskedPhone || maskPhoneNumber(session.e164Phone);
+        session.maskedPhone = maskedPhone;
+        await persistLoginSession(session);
+
+        await updateAuthPrompt(
+            botClient,
+            targetPeer,
+            session,
+            `⏳ **Connecting to Telegram & requesting verification code for \`${maskedPhone}\`...**`,
+            cancelButtons
+        );
+
+        if (session.clientInstance) {
+            await session.clientInstance.disconnect().catch(() => {});
+            session.clientInstance = undefined;
+        }
+
+        const tempClient = await createLoginClient();
+        const otpRes = await requestTelegramOtp(tempClient, session.e164Phone);
+
+        session.clientInstance = tempClient;
+        session.pendingDigits = undefined;
+        session.keypadBuffer = "";
+
+        if (otpRes.alreadyAuthorized) {
+            session.isProcessing = false;
+            await finalizeAuthorizedAccount(session, botClient, session.userId, targetPeer);
+            return;
+        }
+
+        session.phoneCodeHash = otpRes.phoneCodeHash;
+        session.delivery = otpRes.delivery;
+        session.resendAvailableAt =
             otpRes.delivery.canResend && otpRes.delivery.timeoutSeconds
                 ? Date.now() + otpRes.delivery.timeoutSeconds * 1000
                 : undefined;
-        userState.state = "AWAITING_OTP";
-        userState.isProcessing = false;
-        await syncLoginMetaToRedis(userState);
+        session.state = "AWAITING_CODE";
+        session.isProcessing = false;
+        await persistLoginSession(session);
 
-        const promptView = buildOtpPromptMessage(maskedPhone, otpRes.delivery, false);
-        await updateAuthPrompt(botClient, targetPeer, userState, promptView.text, promptView.buttons);
+        const screen = buildOtpVerificationScreen({
+            maskedPhone,
+            delivery: otpRes.delivery,
+            keypadBuffer: "",
+            nonce: session.nonce,
+            resendAvailableAt: session.resendAvailableAt,
+            resent: false
+        });
+        await updateAuthPrompt(botClient, targetPeer, session, screen.text, screen.buttons);
     } catch (err: unknown) {
-        userState.isProcessing = false;
-        await tempClient?.disconnect().catch(() => {});
+        session.isProcessing = false;
+        if (session.clientInstance) {
+            await session.clientInstance.disconnect().catch(() => {});
+            session.clientInstance = undefined;
+        }
+
         const mapped = mapTelegramAuthError(err);
         logger.warn("login_flow", "send_code_failed", {
-            userId: userState.userId,
-            maskedPhone,
+            userId: session.userId,
+            maskedPhone: session.maskedPhone,
             category: mapped.category
         });
 
@@ -495,31 +349,161 @@ async function initiateOtpRequestForValidatedNumber(
         }
 
         if (mapped.isFlood) {
-            await clearLoginState(userState.userId);
-            const waitLine = mapped.waitSeconds
-                ? `\nTry again in **${formatRemainingTime(mapped.waitSeconds)}**.`
-                : "";
+            const cooldownSec = await loginRateLimiter.applyExternalFloodCooldown(
+                session.userId,
+                session.e164Phone,
+                mapped.waitSeconds
+            );
+            await terminateLoginSession(session.userId, "RATE_LIMITED");
             await updateAuthPrompt(
                 botClient,
                 targetPeer,
-                userState,
-                `⏳ **Please Wait**\n━━━━━━━━━━━━━━━━━━━━━━\n${mapped.readableReason}${waitLine}`,
+                session,
+                buildRateLimitCooldownMessage(cooldownSec),
                 [[Button.inline("🔙 Back to Dashboard", Buffer.from("menu_home"))]]
             );
             return;
         }
 
-        userState.state = "AWAITING_PHONE";
-        await syncLoginMetaToRedis(userState);
+        session.state = "PHONE_INPUT";
+        await persistLoginSession(session);
+        const retryView = buildPhoneInputScreen(session, mapped.readableReason);
+        await updateAuthPrompt(botClient, targetPeer, session, retryView.text, retryView.buttons);
+    } finally {
+        await releaseLoginMutex(lockKey);
+    }
+}
+
+async function submitVerificationCode(
+    botClient: TelegramClient,
+    targetPeer: any,
+    session: ActiveLoginSession,
+    rawOtpCode: string
+): Promise<void> {
+    const cancelButtons = [[Button.inline("❌ Cancel", Buffer.from("auth_cancel"))]];
+    const isNumeric = session.delivery?.isNumeric ?? true;
+    const normalizedOtp = isNumeric ? rawOtpCode.replace(/\D/g, "") : rawOtpCode.trim();
+
+    if (isNumeric) {
+        const expectedLen = session.delivery?.codeLength;
+        const validLen = expectedLen
+            ? normalizedOtp.length === expectedLen
+            : normalizedOtp.length >= 4 && normalizedOtp.length <= 8;
+
+        if (!validLen) {
+            const screen = buildOtpVerificationScreen({
+                maskedPhone: session.maskedPhone || "••••",
+                delivery: session.delivery!,
+                keypadBuffer: session.keypadBuffer,
+                nonce: session.nonce,
+                resendAvailableAt: session.resendAvailableAt,
+                statusBanner: expectedLen
+                    ? `Please enter the exact ${expectedLen}-digit verification code.`
+                    : "Please enter a valid 4–8 digit verification code."
+            });
+            await updateAuthPrompt(botClient, targetPeer, session, screen.text, screen.buttons);
+            return;
+        }
+    } else if (!normalizedOtp) {
+        return;
+    }
+
+    if (!session.clientInstance || !session.phoneCodeHash || !session.e164Phone) {
+        if (session.e164Phone) {
+            await dispatchCodeRequestForReviewedPhone(botClient, targetPeer, session);
+            return;
+        }
+        session.state = "PHONE_INPUT";
+        await persistLoginSession(session);
+        const inputView = buildPhoneInputScreen(session, "Verification session expired. Please enter your number again.");
+        await updateAuthPrompt(botClient, targetPeer, session, inputView.text, inputView.buttons);
+        return;
+    }
+
+    session.isProcessing = true;
+    try {
+        await verifyTelegramOtp(
+            session.clientInstance,
+            session.e164Phone,
+            session.phoneCodeHash,
+            normalizedOtp
+        );
+        session.isProcessing = false;
+        session.keypadBuffer = "";
+        await finalizeAuthorizedAccount(session, botClient, session.userId, targetPeer);
+    } catch (signInErr: unknown) {
+        session.isProcessing = false;
+        const mapped = mapTelegramAuthError(signInErr);
+
+        if (mapped.category === "SESSION_PASSWORD_NEEDED") {
+            session.state = "AWAITING_2FA";
+            session.keypadBuffer = "";
+            await persistLoginSession(session);
+            const hint = await fetchTwoFaHint(session.clientInstance);
+            await updateAuthPrompt(
+                botClient,
+                targetPeer,
+                session,
+                [
+                    "🔐 **Two-Step Verification (2FA) Required**",
+                    "━━━━━━━━━━━━━━━━━━━━━━",
+                    `• **Password Hint:** \`${hint}\``,
+                    "",
+                    "Please enter your Telegram **two-step verification password** in this private chat.",
+                    "🔒 _Your password message is deleted immediately, never logged, and never stored._"
+                ].join("\n"),
+                cancelButtons
+            );
+            return;
+        }
+
+        if (mapped.category === "PHONE_CODE_INVALID") {
+            session.keypadBuffer = "";
+            await persistLoginSession(session);
+            const screen = buildOtpVerificationScreen({
+                maskedPhone: session.maskedPhone || "••••",
+                delivery: session.delivery!,
+                keypadBuffer: "",
+                nonce: session.nonce,
+                resendAvailableAt: session.resendAvailableAt,
+                statusBanner: "Incorrect verification code. Please check and enter it again."
+            });
+            await updateAuthPrompt(botClient, targetPeer, session, screen.text, screen.buttons);
+            return;
+        }
+
+        if (mapped.category === "PHONE_CODE_EXPIRED" || mapped.category === "PHONE_CODE_HASH_EMPTY") {
+            session.phoneCodeHash = undefined;
+            session.keypadBuffer = "";
+            await dispatchCodeRequestForReviewedPhone(botClient, targetPeer, session);
+            return;
+        }
+
+        if (mapped.isFlood) {
+            const cooldownSec = await loginRateLimiter.applyExternalFloodCooldown(
+                session.userId,
+                session.e164Phone,
+                mapped.waitSeconds
+            );
+            await terminateLoginSession(session.userId, "RATE_LIMITED");
+            await updateAuthPrompt(
+                botClient,
+                targetPeer,
+                session,
+                buildRateLimitCooldownMessage(cooldownSec),
+                [[Button.inline("🔙 Back to Dashboard", Buffer.from("menu_home"))]]
+            );
+            return;
+        }
+
+        await terminateLoginSession(session.userId, "AUTHENTICATION_FAILED");
         await updateAuthPrompt(
             botClient,
             targetPeer,
-            userState,
-            `❌ **Verification Code Request Failed**\n━━━━━━━━━━━━━━━━━━━━━━\n${mapped.readableReason}\n\nSend your phone number with country code to try again, or tap **Cancel**:`,
-            cancelButtons
+            session,
+            `❌ **Authentication Failed:** ${mapped.readableReason}`,
+            [[Button.inline("🔙 Back to Dashboard", Buffer.from("menu_home"))]]
         );
-    } finally {
-        await releaseStepLock(lockKey);
     }
 }
 
@@ -529,8 +513,8 @@ async function handleLoginInput(ctx: BotMessageContext): Promise<boolean> {
     }
 
     const userId = ctx.senderId;
-    const userState = await getLoginStateWithRecovery(userId);
-    if (!userState) {
+    const session = await loadLoginSession(userId);
+    if (!session) {
         return false;
     }
 
@@ -538,210 +522,146 @@ async function handleLoginInput(ctx: BotMessageContext): Promise<boolean> {
     const targetPeer = ctx.replyTarget;
     const cancelButtons = [[Button.inline("❌ Cancel", Buffer.from("auth_cancel"))]];
 
-    if (rawInput.toLowerCase() === "/cancel" || rawInput.toLowerCase().startsWith("/cancel@")) {
+    // Never treat userbot dot/hash commands (.ping, #ping) or slash commands (/help, /start) as phone input
+    if (rawInput.startsWith(".") || rawInput.startsWith("#")) {
+        return false;
+    }
+    if (rawInput.startsWith("/")) {
+        if (rawInput.toLowerCase() === "/cancel" || rawInput.toLowerCase().startsWith("/cancel@")) {
+            await deleteSensitiveMessage(ctx.message, ctx.bot);
+            await terminateLoginSession(userId, "CANCELLED");
+            const { text, buttons } = buildMainDashboard({
+                userId,
+                firstName: ctx.senderFirstName,
+                username: ctx.senderUsername
+            });
+            await ctx.bot
+                .sendMessage(targetPeer, { message: `❌ **Login cancelled.**\n\n${text}`, buttons })
+                .catch(() => {});
+            return true;
+        }
+        return false;
+    }
+
+    if (session.isProcessing) {
         await deleteSensitiveMessage(ctx.message, ctx.bot);
-        await clearLoginState(userId);
-        const { text, buttons } = buildMainDashboard({
-            userId,
-            firstName: ctx.senderFirstName,
-            username: ctx.senderUsername
-        });
-        await ctx.bot
-            .sendMessage(targetPeer, { message: `❌ **Login cancelled.**\n\n${text}`, buttons })
-            .catch(() => {});
         return true;
     }
 
-    if (userState.isProcessing) {
+    // State: COUNTRY_SELECTION -> treat text input as country search query
+    if (session.state === "COUNTRY_SELECTION") {
         await deleteSensitiveMessage(ctx.message, ctx.bot);
+        session.countrySearchQuery = rawInput.trim();
+        session.countryPage = 0;
+        await persistLoginSession(session);
+        const selector = buildCountrySelectorScreen(session, 0, session.countrySearchQuery);
+        await updateAuthPrompt(ctx.bot, targetPeer, session, selector.text, selector.buttons);
         return true;
     }
 
-    if (userState.state === "AWAITING_PHONE" || userState.state === "AWAITING_COUNTRY_CONFIRMATION") {
+    // State: PHONE_INPUT or PHONE_REVIEW -> parse and show confirmation screen
+    if (session.state === "PHONE_INPUT" || session.state === "PHONE_REVIEW") {
         await deleteSensitiveMessage(ctx.message, ctx.bot);
-        const parsed = normalizeInternationalPhone(rawInput, userState.countryIso);
+        const parsed = normalizeInternationalPhone(rawInput, session.countryIso);
 
-        if (parsed.status === "NEEDS_COUNTRY" && parsed.rawDigits && parsed.masked) {
-            userState.state = "AWAITING_COUNTRY_CONFIRMATION";
-            userState.pendingDigits = parsed.rawDigits;
-            userState.maskedPhone = parsed.masked;
-            userState.lastActiveAt = new Date();
-            await syncLoginMetaToRedis(userState);
+        if (parsed.status === "NEEDS_COUNTRY" && parsed.rawDigits) {
+            session.state = "COUNTRY_SELECTION";
+            session.pendingDigits = parsed.rawDigits;
+            session.maskedPhone = parsed.masked;
+            session.countrySearchQuery = "";
+            session.countryPage = 0;
+            await persistLoginSession(session);
 
-            const clarification = buildCountryClarificationPrompt(parsed.masked, userState.nonce);
-            await updateAuthPrompt(botClientOrCtx(ctx), targetPeer, userState, clarification.text, clarification.buttons);
+            const selector = buildCountrySelectorScreen(session, 0, "");
+            await updateAuthPrompt(ctx.bot, targetPeer, session, selector.text, selector.buttons);
             return true;
         }
 
         if (parsed.status !== "VALID" || !parsed.e164) {
-            userState.state = "AWAITING_PHONE";
-            userState.lastActiveAt = new Date();
-            await syncLoginMetaToRedis(userState);
-            await updateAuthPrompt(
-                ctx.bot,
-                targetPeer,
-                userState,
-                `⚠️ **Invalid Phone Number**\n━━━━━━━━━━━━━━━━━━━━━━\n${parsed.error}\n\nSend your complete number with country code (e.g., \`+91 98765 43210\` or \`+44 7700 900123\`):`,
-                cancelButtons
-            );
+            // Invalid formatting does NOT consume a rate-limit attempt
+            session.state = "PHONE_INPUT";
+            await persistLoginSession(session);
+            const errorView = buildPhoneInputScreen(session, parsed.error);
+            await updateAuthPrompt(ctx.bot, targetPeer, session, errorView.text, errorView.buttons);
             return true;
         }
 
-        const maskedPhone = parsed.masked || maskPhoneNumber(parsed.e164);
-        await initiateOtpRequestForValidatedNumber(
-            ctx.bot,
-            targetPeer,
-            userState,
-            parsed.e164,
-            maskedPhone,
-            parsed.countryIso
-        );
+        session.e164Phone = parsed.e164;
+        session.maskedPhone = parsed.masked || maskPhoneNumber(parsed.e164);
+        if (parsed.countryIso) {
+            session.countryIso = parsed.countryIso;
+        }
+        session.pendingDigits = undefined;
+        session.state = "PHONE_REVIEW";
+        await persistLoginSession(session);
+
+        const review = buildPhoneReviewCard(parsed, session.nonce);
+        await updateAuthPrompt(ctx.bot, targetPeer, session, review.text, review.buttons);
         return true;
     }
 
-    if (userState.state === "AWAITING_OTP") {
+    // State: AWAITING_CODE -> manual text OTP entry
+    if (session.state === "AWAITING_CODE") {
         await deleteSensitiveMessage(ctx.message, ctx.bot);
-        const extractedOtp = rawInput.replace(/\D/g, "");
-        if (extractedOtp.length < 4 || extractedOtp.length > 8) {
-            await updateAuthPrompt(
-                ctx.bot,
-                targetPeer,
-                userState,
-                `⚠️ **Invalid Code Format**\n━━━━━━━━━━━━━━━━━━━━━━\nSend the login code with spaces between digits:\n• \`1 3 3 4 5\` or \`12 345\``,
-                cancelButtons
-            );
-            return true;
-        }
-
-        if (!userState.clientInstance || !userState.phoneCodeHash || !userState.phoneNumber) {
-            // Rebuilt pending state after restart/loss
-            const savedPhone = userState.phoneNumber;
-            const savedMasked = userState.maskedPhone;
-            if (savedPhone && savedMasked) {
-                await initiateOtpRequestForValidatedNumber(
-                    ctx.bot,
-                    targetPeer,
-                    userState,
-                    savedPhone,
-                    savedMasked,
-                    userState.countryIso
-                );
-                return true;
-            }
-            userState.state = "AWAITING_PHONE";
-            await syncLoginMetaToRedis(userState);
-            await updateAuthPrompt(
-                ctx.bot,
-                targetPeer,
-                userState,
-                `⚠️ **Verification session expired.** Please send your phone number again:`,
-                cancelButtons
-            );
-            return true;
-        }
-
-        userState.isProcessing = true;
-        try {
-            await verifyTelegramOtp(
-                userState.clientInstance,
-                userState.phoneNumber,
-                userState.phoneCodeHash,
-                extractedOtp
-            );
-            userState.isProcessing = false;
-            await completeSuccessfulLogin(userState, ctx.bot, userId, targetPeer);
-        } catch (signInErr: unknown) {
-            userState.isProcessing = false;
-            const mapped = mapTelegramAuthError(signInErr);
-
-            if (mapped.category === "SESSION_PASSWORD_NEEDED") {
-                userState.state = "AWAITING_2FA";
-                userState.lastActiveAt = new Date();
-                await syncLoginMetaToRedis(userState);
-                const hint = await fetchTwoFaHint(userState.clientInstance);
-                await updateAuthPrompt(
-                    ctx.bot,
-                    targetPeer,
-                    userState,
-                    `🔐 **Two-Step Verification (2FA) Required**\n━━━━━━━━━━━━━━━━━━━━━━\nHint: \`${hint}\`\n\nPlease send your 2FA password privately now.\n🔒 _Your message will be deleted immediately and never stored._`,
-                    cancelButtons
-                );
-                return true;
-            }
-
-            if (mapped.category === "PHONE_CODE_INVALID") {
-                await updateAuthPrompt(
-                    ctx.bot,
-                    targetPeer,
-                    userState,
-                    `❌ **Incorrect Verification Code.**\nPlease check the digits and send the code again (e.g., \`1 3 3 4 5\`):`,
-                    cancelButtons
-                );
-                return true;
-            }
-
-            if (mapped.category === "PHONE_CODE_EXPIRED" || mapped.category === "PHONE_CODE_HASH_EMPTY") {
-                // Restart code request flow cleanly once for the same verified phone number
-                const phone = userState.phoneNumber;
-                const masked = userState.maskedPhone || maskPhoneNumber(phone);
-                userState.phoneCodeHash = undefined;
-                await initiateOtpRequestForValidatedNumber(
-                    ctx.bot,
-                    targetPeer,
-                    userState,
-                    phone,
-                    masked,
-                    userState.countryIso
-                );
-                return true;
-            }
-
-            await clearLoginState(userId);
-            await updateAuthPrompt(
-                ctx.bot,
-                targetPeer,
-                userState,
-                `❌ **Sign-In Failed:** ${mapped.readableReason}`,
-                [[Button.inline("🔙 Back to Dashboard", Buffer.from("menu_home"))]]
-            );
-        }
+        await submitVerificationCode(ctx.bot, targetPeer, session, rawInput);
         return true;
     }
 
-    if (userState.state === "AWAITING_2FA") {
+    // State: AWAITING_2FA -> private two-step password entry
+    if (session.state === "AWAITING_2FA") {
         await deleteSensitiveMessage(ctx.message, ctx.bot);
-        if (!userState.clientInstance) {
-            await clearLoginState(userId);
+        if (!session.clientInstance) {
+            await terminateLoginSession(userId, "AUTHENTICATION_FAILED");
             return false;
         }
 
-        userState.isProcessing = true;
+        session.isProcessing = true;
         try {
-            await verifyTelegramTwoFa(userState.clientInstance, rawInput);
-            userState.isProcessing = false;
-            await completeSuccessfulLogin(userState, ctx.bot, userId, targetPeer);
+            await verifyTelegramTwoFa(session.clientInstance, rawInput);
+            session.isProcessing = false;
+            await finalizeAuthorizedAccount(session, ctx.bot, userId, targetPeer);
         } catch (pwdErr: unknown) {
-            userState.isProcessing = false;
+            session.isProcessing = false;
             const mapped = mapTelegramAuthError(pwdErr);
 
             if (mapped.category === "PASSWORD_HASH_INVALID") {
-                // Keep valid pending authentication state intact so user can retry password
-                userState.lastActiveAt = new Date();
+                await persistLoginSession(session);
                 await updateAuthPrompt(
                     ctx.bot,
                     targetPeer,
-                    userState,
-                    `❌ **Incorrect Two-Step Verification Password.**\nPlease send your 2FA password again, or tap **Cancel**:`,
+                    session,
+                    [
+                        "❌ **Incorrect Two-Step Verification Password**",
+                        "━━━━━━━━━━━━━━━━━━━━━━",
+                        "That password did not match. Please send your 2FA password again, or tap **Cancel**:"
+                    ].join("\n"),
                     cancelButtons
                 );
                 return true;
             }
 
-            await clearLoginState(userId);
+            if (mapped.isFlood) {
+                const cooldownSec = await loginRateLimiter.applyExternalFloodCooldown(
+                    userId,
+                    session.e164Phone,
+                    mapped.waitSeconds
+                );
+                await terminateLoginSession(userId, "RATE_LIMITED");
+                await updateAuthPrompt(
+                    ctx.bot,
+                    targetPeer,
+                    session,
+                    buildRateLimitCooldownMessage(cooldownSec),
+                    [[Button.inline("🔙 Back to Dashboard", Buffer.from("menu_home"))]]
+                );
+                return true;
+            }
+
+            await terminateLoginSession(userId, "AUTHENTICATION_FAILED");
             await updateAuthPrompt(
                 ctx.bot,
                 targetPeer,
-                userState,
+                session,
                 `❌ **Two-Step Verification Failed:** ${mapped.readableReason}`,
                 [[Button.inline("🔙 Back to Dashboard", Buffer.from("menu_home"))]]
             );
@@ -750,10 +670,6 @@ async function handleLoginInput(ctx: BotMessageContext): Promise<boolean> {
     }
 
     return false;
-}
-
-function botClientOrCtx(ctx: BotMessageContext): TelegramClient {
-    return ctx.bot;
 }
 
 export function registerLoginFlowHandlers(): void {
@@ -774,139 +690,271 @@ export function registerLoginFlowHandlers(): void {
             return;
         }
 
-        await clearLoginState(ctx.userId);
+        await terminateLoginSession(ctx.userId, "CANCELLED");
         const rawMsgId = ctx.event?.messageId ?? ctx.event?.query?.msgId;
-        const freshState: ActiveLoginState = {
-            userId: ctx.userId,
-            nonce: crypto.randomBytes(6).toString("hex"),
-            state: "AWAITING_PHONE",
-            promptMessageId: typeof rawMsgId === "number" ? rawMsgId : undefined,
-            lastActiveAt: new Date()
-        };
-        loginStates.set(ctx.userId, freshState);
-        await syncLoginMetaToRedis(freshState);
+        const session = createFreshLoginSession(
+            ctx.userId,
+            "PHONE_INPUT",
+            typeof rawMsgId === "number" ? rawMsgId : undefined
+        );
+        await persistLoginSession(session);
 
-        const prompt = [
-            "🔐 **Connect Telegram Account**",
-            "━━━━━━━━━━━━━━━━━━━━━━",
-            "Send your mobile number with country code:",
-            "",
-            "• `+91 98765 43210` (India)",
-            "• `+1 415 555 2671` (United States)",
-            "• `+44 7700 900123` (United Kingdom)",
-            "• `+237 6XX XXX XXX` (Cameroon)",
-            "",
-            "🔒 _Your message is auto-deleted for privacy._"
-        ].join("\n");
-
-        await editMenuMessage(ctx.event, ctx.bot, prompt, [[Button.inline("❌ Cancel", Buffer.from("auth_cancel"))]]);
+        const view = buildPhoneInputScreen(session);
+        await editMenuMessage(ctx.event, ctx.bot, view.text, view.buttons);
     });
 
-    ButtonRouter.registerPrefix("auth_country:", async (ctx) => {
+    ButtonRouter.registerPrefix("auth_countries:", async (ctx) => {
         const parts = ctx.data.split(":");
         const nonce = parts[1] || "";
-        const isoRaw = (parts[2] || "").toUpperCase();
+        const page = Number(parts[2] || "0") || 0;
 
-        const userState = await getLoginStateWithRecovery(ctx.userId);
-        if (!userState || userState.nonce !== nonce || !userState.pendingDigits) {
+        const session = await loadLoginSession(ctx.userId);
+        if (!session || session.nonce !== nonce) {
             if (typeof ctx.event?.answer === "function") {
-                await ctx.event
-                    .answer({ message: "This country prompt has expired. Please send your number again.", alert: true })
-                    .catch(() => {});
+                await ctx.event.answer({ message: "This prompt has expired.", alert: true }).catch(() => {});
             }
             return;
         }
 
-        if (!isSupportedCountry(isoRaw)) {
+        if (page === 0 && parts[2] === "0") {
+            session.countrySearchQuery = "";
+        }
+        session.state = "COUNTRY_SELECTION";
+        session.countryPage = page;
+        await persistLoginSession(session);
+
+        const selector = buildCountrySelectorScreen(session, page, session.countrySearchQuery || "");
+        await editMenuMessage(ctx.event, ctx.bot, selector.text, selector.buttons);
+    });
+
+    ButtonRouter.registerPrefix("auth_pick_country:", async (ctx) => {
+        const parts = ctx.data.split(":");
+        const nonce = parts[1] || "";
+        const isoRaw = (parts[2] || "").toUpperCase();
+
+        const session = await loadLoginSession(ctx.userId);
+        if (!session || session.nonce !== nonce || !isSupportedCountry(isoRaw)) {
+            if (typeof ctx.event?.answer === "function") {
+                await ctx.event.answer({ message: "This country selection has expired.", alert: true }).catch(() => {});
+            }
             return;
         }
 
-        const parsed = normalizeInternationalPhone(userState.pendingDigits, isoRaw as CountryCode);
-        if (parsed.status !== "VALID" || !parsed.e164) {
-            userState.state = "AWAITING_PHONE";
-            userState.pendingDigits = undefined;
-            await syncLoginMetaToRedis(userState);
-            await editMenuMessage(
-                ctx.event,
+        const iso = isoRaw as CountryCode;
+        session.countryIso = iso;
+        session.countrySearchQuery = undefined;
+
+        // If the user had already entered national digits before picking a country, parse and review immediately!
+        if (session.pendingDigits) {
+            const parsed = normalizeInternationalPhone(session.pendingDigits, iso);
+            session.pendingDigits = undefined;
+            if (parsed.status === "VALID" && parsed.e164) {
+                session.e164Phone = parsed.e164;
+                session.maskedPhone = parsed.masked || maskPhoneNumber(parsed.e164);
+                session.state = "PHONE_REVIEW";
+                await persistLoginSession(session);
+
+                const review = buildPhoneReviewCard(parsed, session.nonce);
+                await editMenuMessage(ctx.event, ctx.bot, review.text, review.buttons);
+                return;
+            }
+        }
+
+        // If user tapped "Change Country" from PHONE_REVIEW and had an existing number, re-evaluate or ask for number
+        if (session.e164Phone) {
+            const newCc = getCountryCallingCode(iso);
+            const meta = getCountryByIso(iso);
+            const currentDigits = session.e164Phone.replace(/^\+/, "");
+            if (currentDigits.startsWith(newCc)) {
+                const reParsed = normalizeInternationalPhone(`+${currentDigits}`, iso);
+                if (reParsed.status === "VALID" && reParsed.e164) {
+                    session.state = "PHONE_REVIEW";
+                    await persistLoginSession(session);
+                    const review = buildPhoneReviewCard(reParsed, session.nonce);
+                    await editMenuMessage(ctx.event, ctx.bot, review.text, review.buttons);
+                    return;
+                }
+            }
+            session.e164Phone = undefined;
+            session.maskedPhone = undefined;
+            session.state = "PHONE_INPUT";
+            await persistLoginSession(session);
+            const view = buildPhoneInputScreen(
+                session,
+                meta ? `Country updated to ${formatCountryLabel(meta)}. Enter your phone number for this country.` : undefined
+            );
+            await editMenuMessage(ctx.event, ctx.bot, view.text, view.buttons);
+            return;
+        }
+
+        session.state = "PHONE_INPUT";
+        await persistLoginSession(session);
+        const view = buildPhoneInputScreen(session);
+        await editMenuMessage(ctx.event, ctx.bot, view.text, view.buttons);
+    });
+
+    ButtonRouter.registerPrefix("auth_confirm:", async (ctx) => {
+        const nonce = ctx.data.split(":")[1] || "";
+        const session = await loadLoginSession(ctx.userId);
+        if (!session || session.nonce !== nonce || !session.e164Phone) {
+            if (typeof ctx.event?.answer === "function") {
+                await ctx.event.answer({ message: "This confirmation prompt has expired.", alert: true }).catch(() => {});
+            }
+            return;
+        }
+
+        await dispatchCodeRequestForReviewedPhone(
+            ctx.bot,
+            ctx.event?.peerId || ctx.userId,
+            session
+        );
+    });
+
+    ButtonRouter.registerPrefix("auth_change_num:", async (ctx) => {
+        const nonce = ctx.data.split(":")[1] || "";
+        const session = await loadLoginSession(ctx.userId);
+        if (!session || session.nonce !== nonce) {
+            if (typeof ctx.event?.answer === "function") {
+                await ctx.event.answer({ message: "This prompt has expired.", alert: true }).catch(() => {});
+            }
+            return;
+        }
+
+        session.e164Phone = undefined;
+        session.maskedPhone = undefined;
+        session.pendingDigits = undefined;
+        session.state = "PHONE_INPUT";
+        await persistLoginSession(session);
+
+        const view = buildPhoneInputScreen(session);
+        await editMenuMessage(ctx.event, ctx.bot, view.text, view.buttons);
+    });
+
+    ButtonRouter.registerPrefix("auth_change_country:", async (ctx) => {
+        const nonce = ctx.data.split(":")[1] || "";
+        const session = await loadLoginSession(ctx.userId);
+        if (!session || session.nonce !== nonce) {
+            if (typeof ctx.event?.answer === "function") {
+                await ctx.event.answer({ message: "This prompt has expired.", alert: true }).catch(() => {});
+            }
+            return;
+        }
+
+        session.state = "COUNTRY_SELECTION";
+        session.countrySearchQuery = "";
+        session.countryPage = 0;
+        await persistLoginSession(session);
+
+        const selector = buildCountrySelectorScreen(session, 0, "");
+        await editMenuMessage(ctx.event, ctx.bot, selector.text, selector.buttons);
+    });
+
+    ButtonRouter.registerPrefix("auth_kp:", async (ctx) => {
+        const parts = ctx.data.split(":");
+        const nonce = parts[1] || "";
+        const action = parts[2] || "";
+
+        const session = await loadLoginSession(ctx.userId);
+        if (!session || session.nonce !== nonce || session.state !== "AWAITING_CODE" || !session.delivery) {
+            if (typeof ctx.event?.answer === "function") {
+                await ctx.event.answer({ message: "No active code entry session.", alert: true }).catch(() => {});
+            }
+            return;
+        }
+
+        const result = applyKeypadAction(session.keypadBuffer, action, session.delivery.codeLength);
+        session.keypadBuffer = result.buffer;
+        await persistLoginSession(session);
+
+        if (result.submitted) {
+            await submitVerificationCode(
                 ctx.bot,
-                `⚠️ **Invalid Phone Number for ${isoRaw}**\n━━━━━━━━━━━━━━━━━━━━━━\n${parsed.error}\n\nPlease send your complete phone number with country code:`,
-                [[Button.inline("❌ Cancel", Buffer.from("auth_cancel"))]]
+                ctx.event?.peerId || ctx.userId,
+                session,
+                session.keypadBuffer
             );
             return;
         }
 
-        const maskedPhone = parsed.masked || maskPhoneNumber(parsed.e164);
-        await initiateOtpRequestForValidatedNumber(
+        const screen = buildOtpVerificationScreen({
+            maskedPhone: session.maskedPhone || "••••",
+            delivery: session.delivery,
+            keypadBuffer: session.keypadBuffer,
+            nonce: session.nonce,
+            resendAvailableAt: session.resendAvailableAt
+        });
+        await updateAuthPrompt(
             ctx.bot,
             ctx.event?.peerId || ctx.userId,
-            userState,
-            parsed.e164,
-            maskedPhone,
-            isoRaw as CountryCode
+            session,
+            screen.text,
+            screen.buttons
         );
     });
 
-    ButtonRouter.registerExact("auth_resend", async (ctx) => {
-        const s = await getLoginStateWithRecovery(ctx.userId);
-        if (!s || s.state !== "AWAITING_OTP" || !s.clientInstance || !s.phoneNumber || !s.phoneCodeHash) {
+    ButtonRouter.registerPrefix("auth_resend:", async (ctx) => {
+        const nonce = ctx.data.split(":")[1] || "";
+        const session = await loadLoginSession(ctx.userId);
+        if (!session || session.nonce !== nonce || session.state !== "AWAITING_CODE" || !session.clientInstance) {
             if (typeof ctx.event?.answer === "function") {
                 await ctx.event.answer({ message: "No active code request.", alert: true }).catch(() => {});
             }
             return;
         }
 
-        if (!s.delivery?.canResend) {
-            if (typeof ctx.event?.answer === "function") {
-                await ctx.event
-                    .answer({
-                        message: "Telegram does not allow resending a code for this delivery method right now.",
-                        alert: true
-                    })
-                    .catch(() => {});
-            }
-            return;
-        }
-
-        if (s.resendAvailableAt && Date.now() < s.resendAvailableAt) {
-            const left = Math.ceil((s.resendAvailableAt - Date.now()) / 1000);
-            if (typeof ctx.event?.answer === "function") {
-                await ctx.event
-                    .answer({ message: `⏳ Wait ${formatRemainingTime(left)} before resending.`, alert: true })
-                    .catch(() => {});
-            }
-            return;
-        }
-
         const lockKey = `login_resend:${ctx.userId}`;
-        const locked = await acquireStepLock(lockKey, 10);
+        const locked = await acquireLoginMutex(lockKey, 10);
         if (!locked) {
             return;
         }
 
         try {
-            const resent = await resendTelegramOtp(s.clientInstance, s.phoneNumber, s.phoneCodeHash);
-            if (resent.alreadyAuthorized) {
-                await completeSuccessfulLogin(s, ctx.bot, ctx.userId, ctx.event?.peerId || ctx.userId);
+            const outcome = await attemptResendVerificationCode(session, session.clientInstance);
+            if (outcome.status === "WAIT_TIMEOUT" || outcome.status === "NOT_PERMITTED") {
+                if (typeof ctx.event?.answer === "function") {
+                    await ctx.event.answer({ message: outcome.message, alert: true }).catch(() => {});
+                }
                 return;
             }
-            if (resent.phoneCodeHash) {
-                s.phoneCodeHash = resent.phoneCodeHash;
-            }
-            if (resent.delivery) {
-                s.delivery = resent.delivery;
-                s.resendAvailableAt =
-                    resent.delivery.canResend && resent.delivery.timeoutSeconds
-                        ? Date.now() + resent.delivery.timeoutSeconds * 1000
-                        : undefined;
-            } else {
-                s.delivery = { ...s.delivery, canResend: false };
-                s.resendAvailableAt = undefined;
-            }
-            s.lastActiveAt = new Date();
-            await syncLoginMetaToRedis(s);
 
-            const promptView = buildOtpPromptMessage(s.maskedPhone || "", s.delivery, true);
-            await updateAuthPrompt(ctx.bot, ctx.event?.peerId || ctx.userId, s, promptView.text, promptView.buttons);
+            if (outcome.status === "ALREADY_AUTHORIZED") {
+                await finalizeAuthorizedAccount(
+                    session,
+                    ctx.bot,
+                    ctx.userId,
+                    ctx.event?.peerId || ctx.userId
+                );
+                return;
+            }
+
+            if (outcome.phoneCodeHash) {
+                session.phoneCodeHash = outcome.phoneCodeHash;
+            }
+            if (outcome.delivery) {
+                session.delivery = outcome.delivery;
+                session.resendAvailableAt =
+                    outcome.delivery.canResend && outcome.delivery.timeoutSeconds
+                        ? Date.now() + outcome.delivery.timeoutSeconds * 1000
+                        : undefined;
+            }
+            session.keypadBuffer = "";
+            await persistLoginSession(session);
+
+            const screen = buildOtpVerificationScreen({
+                maskedPhone: session.maskedPhone || "••••",
+                delivery: session.delivery!,
+                keypadBuffer: "",
+                nonce: session.nonce,
+                resendAvailableAt: session.resendAvailableAt,
+                resent: true
+            });
+            await updateAuthPrompt(
+                ctx.bot,
+                ctx.event?.peerId || ctx.userId,
+                session,
+                screen.text,
+                screen.buttons
+            );
         } catch (err: unknown) {
             const mapped = mapTelegramAuthError(err);
             if (typeof ctx.event?.answer === "function") {
@@ -921,12 +969,57 @@ export function registerLoginFlowHandlers(): void {
                     .catch(() => {});
             }
         } finally {
-            await releaseStepLock(lockKey);
+            await releaseLoginMutex(lockKey);
         }
     });
 
+    ButtonRouter.registerPrefix("auth_qr:", async (ctx) => {
+        const nonce = ctx.data.split(":")[1] || "";
+        const session = await loadLoginSession(ctx.userId);
+        if (!session || session.nonce !== nonce) {
+            if (typeof ctx.event?.answer === "function") {
+                await ctx.event.answer({ message: "This prompt has expired.", alert: true }).catch(() => {});
+            }
+            return;
+        }
+
+        const peer = ctx.event?.peerId || ctx.userId;
+        await editMenuMessage(
+            ctx.event,
+            ctx.bot,
+            "⏳ **Generating official Telegram QR login code...**",
+            [[Button.inline("❌ Cancel", Buffer.from("auth_cancel"))]]
+        );
+
+        await startQrLoginSession(session, ctx.bot, peer, {
+            onAuthorized: async (s) => {
+                await finalizeAuthorizedAccount(s, ctx.bot, s.userId, peer);
+            },
+            onTwoFaRequired: async (s) => {
+                await persistLoginSession(s);
+                const hint = s.clientInstance ? await fetchTwoFaHint(s.clientInstance) : "None";
+                await ctx.bot.sendMessage(peer, {
+                    message: [
+                        "🔐 **Two-Step Verification (2FA) Required**",
+                        "━━━━━━━━━━━━━━━━━━━━━━",
+                        `• **Password Hint:** \`${hint}\``,
+                        "",
+                        "Please enter your Telegram **two-step verification password** in this private chat."
+                    ].join("\n"),
+                    buttons: [[Button.inline("❌ Cancel", Buffer.from("auth_cancel"))]]
+                });
+            },
+            onFailed: async (_s, reason) => {
+                await ctx.bot.sendMessage(peer, {
+                    message: `❌ **QR Login Failed:** ${reason}`,
+                    buttons: [[Button.inline("🔙 Back to Dashboard", Buffer.from("menu_home"))]]
+                });
+            }
+        });
+    });
+
     ButtonRouter.registerExact("auth_cancel", async (ctx) => {
-        await clearLoginState(ctx.userId);
+        await terminateLoginSession(ctx.userId, "CANCELLED");
         const { text, buttons } = buildMainDashboard({
             userId: ctx.userId,
             firstName: ctx.firstName,
