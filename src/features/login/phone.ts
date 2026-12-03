@@ -1,186 +1,216 @@
+import {
+    CountryCode,
+    getCountryCallingCode,
+    isSupportedCountry,
+    parsePhoneNumberFromString
+} from "libphonenumber-js";
+
+export type PhoneParseStatus = "VALID" | "NEEDS_COUNTRY" | "INVALID";
+
+export interface CountryOption {
+    iso: CountryCode;
+    label: string;
+    callingCode: string;
+}
+
+export const COMMON_COUNTRY_OPTIONS: CountryOption[] = [
+    { iso: "IN", label: "🇮🇳 India (+91)", callingCode: "91" },
+    { iso: "US", label: "🇺🇸 United States (+1)", callingCode: "1" },
+    { iso: "GB", label: "🇬🇧 United Kingdom (+44)", callingCode: "44" },
+    { iso: "CM", label: "🇨🇲 Cameroon (+237)", callingCode: "237" },
+    { iso: "AE", label: "🇦🇪 UAE (+971)", callingCode: "971" },
+    { iso: "RU", label: "🇷🇺 Russia (+7)", callingCode: "7" },
+    { iso: "BR", label: "🇧🇷 Brazil (+55)", callingCode: "55" },
+    { iso: "ID", label: "🇮🇩 Indonesia (+62)", callingCode: "62" }
+];
+
 export interface NormalizedPhoneResult {
+    status: PhoneParseStatus;
     valid: boolean;
     e164?: string;
     masked?: string;
     countryCode?: string;
+    countryIso?: CountryCode;
+    rawDigits?: string;
     error?: string;
 }
 
-interface CountryDialRule {
-    code: string;
-    minNational: number;
-    maxNational: number;
-    stripTrunkZero: boolean;
-}
-
-const COUNTRY_RULES: CountryDialRule[] = [
-    { code: "1", minNational: 10, maxNational: 10, stripTrunkZero: false },
-    { code: "7", minNational: 10, maxNational: 10, stripTrunkZero: false },
-    { code: "20", minNational: 9, maxNational: 10, stripTrunkZero: true },
-    { code: "27", minNational: 9, maxNational: 9, stripTrunkZero: true },
-    { code: "30", minNational: 10, maxNational: 10, stripTrunkZero: false },
-    { code: "31", minNational: 9, maxNational: 9, stripTrunkZero: true },
-    { code: "32", minNational: 8, maxNational: 9, stripTrunkZero: true },
-    { code: "33", minNational: 9, maxNational: 9, stripTrunkZero: true },
-    { code: "34", minNational: 9, maxNational: 9, stripTrunkZero: false },
-    { code: "36", minNational: 8, maxNational: 9, stripTrunkZero: true },
-    { code: "39", minNational: 9, maxNational: 11, stripTrunkZero: false },
-    { code: "40", minNational: 9, maxNational: 9, stripTrunkZero: true },
-    { code: "41", minNational: 9, maxNational: 9, stripTrunkZero: true },
-    { code: "43", minNational: 7, maxNational: 13, stripTrunkZero: true },
-    { code: "44", minNational: 10, maxNational: 10, stripTrunkZero: true },
-    { code: "45", minNational: 8, maxNational: 8, stripTrunkZero: false },
-    { code: "46", minNational: 7, maxNational: 10, stripTrunkZero: true },
-    { code: "47", minNational: 8, maxNational: 8, stripTrunkZero: false },
-    { code: "48", minNational: 9, maxNational: 9, stripTrunkZero: false },
-    { code: "49", minNational: 7, maxNational: 12, stripTrunkZero: true },
-    { code: "51", minNational: 9, maxNational: 9, stripTrunkZero: true },
-    { code: "52", minNational: 10, maxNational: 10, stripTrunkZero: false },
-    { code: "54", minNational: 10, maxNational: 11, stripTrunkZero: true },
-    { code: "55", minNational: 10, maxNational: 11, stripTrunkZero: true },
-    { code: "56", minNational: 9, maxNational: 9, stripTrunkZero: false },
-    { code: "57", minNational: 10, maxNational: 10, stripTrunkZero: false },
-    { code: "58", minNational: 10, maxNational: 10, stripTrunkZero: true },
-    { code: "60", minNational: 9, maxNational: 10, stripTrunkZero: true },
-    { code: "61", minNational: 9, maxNational: 9, stripTrunkZero: true },
-    { code: "62", minNational: 9, maxNational: 12, stripTrunkZero: true },
-    { code: "63", minNational: 10, maxNational: 10, stripTrunkZero: true },
-    { code: "64", minNational: 8, maxNational: 10, stripTrunkZero: true },
-    { code: "65", minNational: 8, maxNational: 8, stripTrunkZero: false },
-    { code: "66", minNational: 9, maxNational: 9, stripTrunkZero: true },
-    { code: "81", minNational: 9, maxNational: 10, stripTrunkZero: true },
-    { code: "82", minNational: 9, maxNational: 10, stripTrunkZero: true },
-    { code: "84", minNational: 9, maxNational: 10, stripTrunkZero: true },
-    { code: "86", minNational: 11, maxNational: 11, stripTrunkZero: true },
-    { code: "90", minNational: 10, maxNational: 10, stripTrunkZero: true },
-    { code: "91", minNational: 10, maxNational: 10, stripTrunkZero: true },
-    { code: "92", minNational: 10, maxNational: 10, stripTrunkZero: true },
-    { code: "93", minNational: 9, maxNational: 9, stripTrunkZero: true },
-    { code: "94", minNational: 9, maxNational: 9, stripTrunkZero: true },
-    { code: "95", minNational: 8, maxNational: 10, stripTrunkZero: true },
-    { code: "98", minNational: 10, maxNational: 10, stripTrunkZero: true },
-    { code: "212", minNational: 9, maxNational: 9, stripTrunkZero: true },
-    { code: "213", minNational: 9, maxNational: 9, stripTrunkZero: true },
-    { code: "216", minNational: 8, maxNational: 8, stripTrunkZero: false },
-    { code: "218", minNational: 9, maxNational: 9, stripTrunkZero: true },
-    { code: "221", minNational: 9, maxNational: 9, stripTrunkZero: false },
-    { code: "225", minNational: 10, maxNational: 10, stripTrunkZero: false },
-    { code: "233", minNational: 9, maxNational: 9, stripTrunkZero: true },
-    { code: "234", minNational: 10, maxNational: 10, stripTrunkZero: true },
-    { code: "237", minNational: 9, maxNational: 9, stripTrunkZero: false },
-    { code: "243", minNational: 9, maxNational: 9, stripTrunkZero: true },
-    { code: "251", minNational: 9, maxNational: 9, stripTrunkZero: true },
-    { code: "254", minNational: 9, maxNational: 9, stripTrunkZero: true },
-    { code: "255", minNational: 9, maxNational: 9, stripTrunkZero: true },
-    { code: "256", minNational: 9, maxNational: 9, stripTrunkZero: true },
-    { code: "260", minNational: 9, maxNational: 9, stripTrunkZero: true },
-    { code: "263", minNational: 9, maxNational: 9, stripTrunkZero: true },
-    { code: "351", minNational: 9, maxNational: 9, stripTrunkZero: false },
-    { code: "353", minNational: 7, maxNational: 9, stripTrunkZero: true },
-    { code: "358", minNational: 6, maxNational: 10, stripTrunkZero: true },
-    { code: "380", minNational: 9, maxNational: 9, stripTrunkZero: true },
-    { code: "420", minNational: 9, maxNational: 9, stripTrunkZero: false },
-    { code: "852", minNational: 8, maxNational: 8, stripTrunkZero: false },
-    { code: "880", minNational: 10, maxNational: 10, stripTrunkZero: true },
-    { code: "886", minNational: 9, maxNational: 9, stripTrunkZero: true },
-    { code: "966", minNational: 9, maxNational: 9, stripTrunkZero: true },
-    { code: "971", minNational: 9, maxNational: 9, stripTrunkZero: true },
-    { code: "972", minNational: 9, maxNational: 9, stripTrunkZero: true },
-    { code: "974", minNational: 8, maxNational: 8, stripTrunkZero: false },
-    { code: "977", minNational: 10, maxNational: 10, stripTrunkZero: true },
-    { code: "998", minNational: 9, maxNational: 9, stripTrunkZero: true }
+const UNICODE_DIGIT_RANGES: Array<[number, number]> = [
+    [0x0660, 0x0669], // Arabic-Indic
+    [0x06f0, 0x06f9], // Extended Arabic-Indic
+    [0x07c0, 0x07c9], // NKo
+    [0x0966, 0x096f], // Devanagari
+    [0x09e6, 0x09ef], // Bengali
+    [0x0a66, 0x0a6f], // Gurmukhi
+    [0x0ae6, 0x0aef], // Gujarati
+    [0x0b66, 0x0b6f], // Oriya
+    [0x0be6, 0x0bef], // Tamil
+    [0x0c66, 0x0c6f], // Telugu
+    [0x0ce6, 0x0cef], // Kannada
+    [0x0d66, 0x0d6f], // Malayalam
+    [0x0e50, 0x0e59], // Thai
+    [0x0ed0, 0x0ed9], // Lao
+    [0x0f20, 0x0f29], // Tibetan
+    [0x1040, 0x1049], // Myanmar
+    [0x17e0, 0x17e9], // Khmer
+    [0x1810, 0x1819], // Mongolian
+    [0xff10, 0xff19]  // Fullwidth
 ];
 
-const SORTED_COUNTRY_RULES = [...COUNTRY_RULES].sort((a, b) => b.code.length - a.code.length);
-
-export function maskPhoneNumber(e164: string): string {
-    const clean = String(e164 || "").trim();
-    if (clean.length <= 6) return "***";
-    const prefix = clean.slice(0, 4);
-    const suffix = clean.slice(-4);
-    const stars = "*".repeat(Math.max(3, clean.length - 8));
-    return `${prefix}${stars}${suffix}`;
+export function normalizeUnicodeDigits(input: string): string {
+    let out = "";
+    for (const ch of String(input || "")) {
+        const cp = ch.codePointAt(0);
+        if (cp === undefined) continue;
+        let mapped = ch;
+        for (const [start, end] of UNICODE_DIGIT_RANGES) {
+            if (cp >= start && cp <= end) {
+                mapped = String(cp - start);
+                break;
+            }
+        }
+        out += mapped;
+    }
+    return out;
 }
 
-export function normalizeInternationalPhone(rawInput: string): NormalizedPhoneResult {
-    const cleaned = String(rawInput || "")
+export function maskPhoneNumber(e164OrDigits: string): string {
+    const clean = String(e164OrDigits || "").trim();
+    if (!clean) return "***";
+    if (clean.length <= 5) {
+        return `${clean.slice(0, 2)}${"•".repeat(Math.max(2, clean.length - 2))}`;
+    }
+    const prefixLen = clean.startsWith("+") ? 4 : 3;
+    const suffixLen = clean.length >= 10 ? 4 : 2;
+    const prefix = clean.slice(0, prefixLen);
+    const suffix = clean.slice(-suffixLen);
+    const hiddenCount = Math.max(3, clean.length - prefixLen - suffixLen);
+    return `${prefix}${"•".repeat(hiddenCount)}${suffix}`;
+}
+
+export function normalizeInternationalPhone(
+    rawInput: string,
+    defaultCountry?: CountryCode
+): NormalizedPhoneResult {
+    const unicodeNormalized = normalizeUnicodeDigits(rawInput)
         .replace(/[\u200B-\u200F\u202A-\u202E\u2066-\u2069\uFEFF]/g, "")
-        .replace(/[\s\-().]/g, "")
         .trim();
 
-    if (!cleaned) {
-        return { valid: false, error: "Phone number cannot be empty." };
-    }
-
-    if (!/^\+?\d+$/.test(cleaned)) {
+    if (!unicodeNormalized) {
         return {
+            status: "INVALID",
             valid: false,
-            error: "Send digits only with your country code (e.g., +2376XXXXXXXX or +919876543210)."
+            error: "Phone number cannot be empty."
         };
     }
 
-    let hasExplicitPlus = cleaned.startsWith("+");
-    let digits = hasExplicitPlus ? cleaned.slice(1) : cleaned;
-
-    if (!hasExplicitPlus) {
-        if (digits.startsWith("00") && digits.length > 4) {
-            digits = digits.slice(2);
-            hasExplicitPlus = true;
-        } else if (digits.startsWith("011") && digits.length > 5) {
-            digits = digits.slice(3);
-            hasExplicitPlus = true;
-        } else if (digits.startsWith("0")) {
-            return {
-                valid: false,
-                error: "Include your country code first (e.g., +237, +91, +1, +44)."
-            };
-        }
-    }
-
-    if (digits.startsWith("0")) {
+    // Reject alphabetic characters (letters/words) immediately
+    if (/[a-zA-Z]/.test(unicodeNormalized)) {
         return {
+            status: "INVALID",
             valid: false,
-            error: "Remove leading zeros before the country code."
+            error: "Phone number must contain only digits and standard symbols (+, spaces, hyphens, parentheses)."
         };
     }
 
-    const matchedRule = SORTED_COUNTRY_RULES.find((r) => digits.startsWith(r.code));
-    if (matchedRule) {
-        let nationalNumber = digits.slice(matchedRule.code.length);
-        if (matchedRule.stripTrunkZero && nationalNumber.startsWith("0")) {
-            nationalNumber = nationalNumber.replace(/^0+/, "");
-        }
+    const stripped = unicodeNormalized.replace(/[\s\-().]/g, "");
+    if (!/^\+?\d+$/.test(stripped)) {
+        return {
+            status: "INVALID",
+            valid: false,
+            error: "Invalid characters in phone number. Send digits with your country code (e.g., +91 98765 43210)."
+        };
+    }
 
-        if (
-            nationalNumber.length < matchedRule.minNational ||
-            nationalNumber.length > matchedRule.maxNational
-        ) {
+    let candidate = stripped;
+    let hasExplicitInternationalPrefix = candidate.startsWith("+");
+
+    if (!hasExplicitInternationalPrefix && candidate.startsWith("00") && candidate.length > 4) {
+        candidate = `+${candidate.slice(2)}`;
+        hasExplicitInternationalPrefix = true;
+    }
+
+    const digitsOnly = candidate.replace(/^\+/, "");
+    if (digitsOnly.length < 6 || digitsOnly.length > 15) {
+        return {
+            status: "INVALID",
+            valid: false,
+            rawDigits: digitsOnly,
+            error: "Phone number length is invalid or incomplete. Include your country code (e.g., +44 7700 900123)."
+        };
+    }
+
+    // Case 1: Explicit "+" or "00" international format
+    if (hasExplicitInternationalPrefix) {
+        const parsed = parsePhoneNumberFromString(candidate);
+        if (!parsed || !parsed.isValid()) {
             return {
+                status: "INVALID",
                 valid: false,
-                error: `Invalid length for +${matchedRule.code}. Expected ${matchedRule.minNational}–${matchedRule.maxNational} digits after +${matchedRule.code}.`
+                rawDigits: digitsOnly,
+                error: "That phone number is not valid for the specified country code. Please check the digits and try again."
             };
         }
 
-        const e164 = `+${matchedRule.code}${nationalNumber}`;
+        const e164 = parsed.number;
         return {
+            status: "VALID",
             valid: true,
             e164,
             masked: maskPhoneNumber(e164),
-            countryCode: matchedRule.code
+            countryCode: parsed.countryCallingCode,
+            countryIso: parsed.country,
+            rawDigits: digitsOnly
         };
     }
 
-    if (digits.length >= 8 && digits.length <= 15) {
-        const e164 = `+${digits}`;
+    // Case 2: National format when country is explicitly selected/known
+    if (defaultCountry && isSupportedCountry(defaultCountry)) {
+        const parsedNational = parsePhoneNumberFromString(digitsOnly, defaultCountry);
+        if (parsedNational && parsedNational.isValid()) {
+            const e164 = parsedNational.number;
+            return {
+                status: "VALID",
+                valid: true,
+                e164,
+                masked: maskPhoneNumber(e164),
+                countryCode: parsedNational.countryCallingCode,
+                countryIso: parsedNational.country || defaultCountry,
+                rawDigits: digitsOnly
+            };
+        }
+
+        // Also check if user actually typed the country calling code without '+'
+        const callingCode = getCountryCallingCode(defaultCountry);
+        if (digitsOnly.startsWith(callingCode)) {
+            const parsedWithCc = parsePhoneNumberFromString(`+${digitsOnly}`);
+            if (parsedWithCc && parsedWithCc.isValid()) {
+                const e164 = parsedWithCc.number;
+                return {
+                    status: "VALID",
+                    valid: true,
+                    e164,
+                    masked: maskPhoneNumber(e164),
+                    countryCode: parsedWithCc.countryCallingCode,
+                    countryIso: parsedWithCc.country,
+                    rawDigits: digitsOnly
+                };
+            }
+        }
+
         return {
-            valid: true,
-            e164,
-            masked: maskPhoneNumber(e164)
+            status: "INVALID",
+            valid: false,
+            rawDigits: digitsOnly,
+            error: `That number is not valid for ${defaultCountry} (+${callingCode}). Check the digits or include your full country code.`
         };
     }
 
+    // Case 3: No "+" or "00" prefix and no selected country -> NEVER guess! Ask user for clarification.
     return {
+        status: "NEEDS_COUNTRY",
         valid: false,
-        error: "Invalid phone number length. Include your country code (e.g., +2376XXXXXXXX)."
+        rawDigits: digitsOnly,
+        masked: maskPhoneNumber(digitsOnly)
     };
 }

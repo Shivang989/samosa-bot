@@ -22,13 +22,17 @@ describe("Samosa Phase 6 Batch 1 — System, Menus, Login & Support Suite", () =
         const india = normalizeInternationalPhone("+91 98765-43210");
         assert.equal(india.valid, true);
         assert.equal(india.e164, "+919876543210");
-        assert.equal(india.masked, "+919*****3210");
+        assert.equal(india.countryIso, "IN");
 
-        const cameroon = normalizeInternationalPhone("237612345678");
+        const cameroon = normalizeInternationalPhone("+237671234567");
         assert.equal(cameroon.valid, true);
-        assert.equal(cameroon.e164, "+237612345678");
+        assert.equal(cameroon.e164, "+237671234567");
 
-        assert.equal(normalizeInternationalPhone("09876543210").valid, false);
+        // Ambiguous national number without country code triggers clarification instead of guessing
+        const ambiguous = normalizeInternationalPhone("09876543210");
+        assert.equal(ambiguous.valid, false);
+        assert.equal(ambiguous.status, "NEEDS_COUNTRY");
+
         assert.equal(normalizeInternationalPhone("+91abc123").valid, false);
     });
 
@@ -43,6 +47,7 @@ describe("Samosa Phase 6 Batch 1 — System, Menus, Login & Support Suite", () =
         assert.ok(help.text.includes(".sticker"));
         assert.ok(help.text.includes(".speed"));
     });
+
     it("executes .ping, .id, and .speed commands and records telemetry", async () => {
         const edits: string[] = [];
         const fakeMessage = {
@@ -70,6 +75,8 @@ describe("Samosa Phase 6 Batch 1 — System, Menus, Login & Support Suite", () =
                 data: Buffer.from("menu_connect"),
                 senderId: "8888",
                 messageId: 42,
+                isPrivate: true,
+                peerId: { className: "PeerUser", userId: "8888" },
                 answer: async () => {},
                 edit: async (opts: { text: string }) => { editedText = opts.text; }
             },

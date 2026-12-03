@@ -12,6 +12,7 @@
   "dependencies": {
     "dotenv": "^16.4.5",
     "ioredis": "^6.1.0",
+    "libphonenumber-js": "^1.13.17",
     "mongodb": "^6.8.0",
     "pg": "^8.23.1",
     "telegram": "^2.26.21"
