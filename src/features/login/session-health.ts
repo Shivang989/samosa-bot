@@ -49,6 +49,7 @@ interface SessionEventRecord {
 
 interface UserHealthBucket {
     events: SessionEventRecord[];
+    eluSamples: Array<{ ts: number; elu: number }>;
     consecutiveHeartbeatFailures: number;
     authInvalid: boolean;
 }
@@ -75,6 +76,7 @@ export class SessionHealthCalculator {
         if (!bucket) {
             bucket = {
                 events: [],
+                eluSamples: [],
                 consecutiveHeartbeatFailures: 0,
                 authInvalid: false
             };
@@ -86,6 +88,7 @@ export class SessionHealthCalculator {
     private pruneOldEvents(bucket: UserHealthBucket, nowMs: number): void {
         const cutoff = nowMs - this.thresholds.rollingWindowMs;
         bucket.events = bucket.events.filter((e) => e.ts >= cutoff);
+        bucket.eluSamples = bucket.eluSamples.filter((s) => s.ts >= cutoff);
     }
 
     public recordConnectionSuccess(userId: string, nowMs = Date.now()): void {
@@ -224,13 +227,27 @@ export class SessionHealthCalculator {
             };
         }
 
-        // Priority 3: Resource pressure & queue backlog (compare against configured heap ceiling, not dynamic V8 heapTotal)
+        // Priority 3: Resource pressure & queue backlog (compare against configured heap ceiling & rolling ELU window)
         const resources = overrides?.resourceMetrics ?? ResourceManager.getMetrics();
         const configuredMaxHeapMb = Math.max(128, Number(process.env.RESOURCE_MAX_HEAP_MB || "1024") || 1024);
         const heapRatio = resources.heapUsedMb / configuredMaxHeapMb;
 
+        const lastEluSample = bucket.eluSamples[bucket.eluSamples.length - 1];
+        if (!lastEluSample || nowMs - lastEluSample.ts >= 1500) {
+            bucket.eluSamples.push({ ts: nowMs, elu: resources.eventLoopUtilization });
+            if (bucket.eluSamples.length > 6) {
+                bucket.eluSamples.splice(0, bucket.eluSamples.length - 6);
+            }
+        }
+        const sustainedEluCrit =
+            bucket.eluSamples.length >= 3 &&
+            bucket.eluSamples.slice(-3).every((s) => s.elu >= this.thresholds.eluCritRatio);
+        const sustainedEluWarn =
+            bucket.eluSamples.length >= 3 &&
+            bucket.eluSamples.slice(-3).every((s) => s.elu >= this.thresholds.eluWarnRatio);
+
         if (
-            resources.eventLoopUtilization >= this.thresholds.eluCritRatio ||
+            sustainedEluCrit ||
             heapRatio >= this.thresholds.heapCritRatio ||
             resources.queuedBackground >= this.thresholds.queueCritDepth
         ) {
@@ -258,7 +275,7 @@ export class SessionHealthCalculator {
             warningReasons.push("LATENCY_ELEVATED");
         }
         if (
-            resources.eventLoopUtilization >= this.thresholds.eluWarnRatio ||
+            sustainedEluWarn ||
             heapRatio >= this.thresholds.heapWarnRatio ||
             resources.queuedBackground >= this.thresholds.queueWarnDepth
         ) {
