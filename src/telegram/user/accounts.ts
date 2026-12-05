@@ -10,6 +10,9 @@ import { decryptField } from "../../security/encrypt";
 import { RequiredRole } from "../../speed/dispatch";
 import { SessionIdentity } from "../types";
 import { attachUserClientEvents } from "./events";
+import { SessionHealthMonitor } from "../../features/login/session-health";
+import { SessionLatencyMonitor } from "../../features/login/session-latency";
+import { recordSuccessfulConnectionTimestamp } from "../../features/login/session-timestamp";
 
 export interface SessionRecordInput {
     userId: string;
@@ -100,16 +103,20 @@ class UserAccountPool {
             const username = me?.username ? String(me.username) : record.username;
             const role = this.resolveRole(resolvedId, record.role);
 
+            const connectedAt = new Date();
             const identity: SessionIdentity = {
                 userId: resolvedId,
                 firstName,
                 username,
                 role,
-                connectedAt: new Date()
+                connectedAt
             };
 
             this.clients.set(resolvedId, client);
             this.identities.set(resolvedId, identity);
+            SessionHealthMonitor.recordConnectionSuccess(resolvedId, connectedAt.getTime());
+            void recordSuccessfulConnectionTimestamp(resolvedId, connectedAt);
+            void SessionLatencyMonitor.probeClientRoundTrip(resolvedId, client);
             attachUserClientEvents(client, identity);
 
             logger.info("user_accounts", "session_connected", {
@@ -132,6 +139,22 @@ class UserAccountPool {
             await existing.disconnect().catch(() => {});
             this.clients.delete(cleanId);
             this.identities.delete(cleanId);
+        }
+        SessionLatencyMonitor.clearUser(cleanId);
+    }
+
+    public async runHeartbeatSweep(): Promise<void> {
+        for (const [uid, client] of this.clients.entries()) {
+            if (!client || !client.connected) {
+                SessionHealthMonitor.recordHeartbeatFailure(uid, false);
+                continue;
+            }
+            const sample = await SessionLatencyMonitor.probeClientRoundTrip(uid, client);
+            if (sample) {
+                SessionHealthMonitor.recordHeartbeatSuccess(uid);
+            } else {
+                SessionHealthMonitor.recordHeartbeatFailure(uid, false);
+            }
         }
     }
 
@@ -209,3 +232,7 @@ class UserAccountPool {
 }
 
 export const UserAccounts = new UserAccountPool();
+
+setInterval(() => {
+    void UserAccounts.runHeartbeatSweep();
+}, 60_000).unref();

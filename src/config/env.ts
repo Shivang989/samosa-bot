@@ -8,6 +8,7 @@ export interface AppEnv {
     NODE_ENV: string;
     PORT: number;
     LOG_LEVEL: LogLevel;
+    TIMEZONE: string;
     API_ID: number;
     API_HASH: string;
     BOT_TOKEN: string;
@@ -54,6 +55,16 @@ function parseOwnerIds(): string[] {
         .filter((id) => /^\d+$/.test(id));
 }
 
+function resolveConfiguredTimezone(): string {
+    const candidate = readTrimmed("TIMEZONE") || readTrimmed("TZ") || "Asia/Kolkata";
+    try {
+        new Intl.DateTimeFormat("en-US", { timeZone: candidate }).format(new Date());
+        return candidate;
+    } catch {
+        return "Asia/Kolkata";
+    }
+}
+
 export function loadEnv(): AppEnv {
     const apiIdRaw = requireEnv("API_ID");
     const apiId = Number(apiIdRaw);
@@ -76,6 +87,7 @@ export function loadEnv(): AppEnv {
         NODE_ENV: readTrimmed("NODE_ENV") || "production",
         PORT: port,
         LOG_LEVEL: parseLogLevel(readTrimmed("LOG_LEVEL")),
+        TIMEZONE: resolveConfiguredTimezone(),
         API_ID: apiId,
         API_HASH: requireEnv("API_HASH"),
         BOT_TOKEN: requireEnv("BOT_TOKEN"),

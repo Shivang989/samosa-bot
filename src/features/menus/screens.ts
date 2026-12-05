@@ -1,4 +1,4 @@
-import { TelegramClient } from "telegram";
+import { Api, TelegramClient } from "telegram";
 import { Button } from "telegram/tl/custom/button";
 import { ButtonRouter } from "../../telegram/router/buttons";
 import { BotEvents } from "../../telegram/bot/events";
@@ -23,11 +23,13 @@ export async function editMenuMessage(
     event: any,
     client: TelegramClient,
     text: string,
-    buttons: ReturnType<typeof Button.inline>[][]
+    buttons: ReturnType<typeof Button.inline>[][],
+    formattingEntities?: Api.TypeMessageEntity[]
 ): Promise<void> {
+    const extra = formattingEntities && formattingEntities.length > 0 ? { formattingEntities } : {};
     try {
         if (typeof event?.edit === "function") {
-            await event.edit({ text, message: text, buttons });
+            await event.edit({ text, message: text, buttons, ...extra });
             return;
         }
     } catch {}
@@ -36,7 +38,7 @@ export async function editMenuMessage(
         const chatId = event?.chatId || event?.peerId || event?.senderId;
         const msgId = event?.messageId || event?.id || event?.query?.msgId;
         if (chatId && msgId) {
-            await client.editMessage(chatId, { message: msgId, text, buttons });
+            await client.editMessage(chatId, { message: msgId, text, buttons, ...extra });
         }
     } catch {}
 }

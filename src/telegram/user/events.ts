@@ -9,6 +9,7 @@ import {
     parseUserCommandTrigger
 } from "../router/commands";
 import { extractTelegramId, SessionIdentity } from "../types";
+import { SessionHealthMonitor } from "../../features/login/session-health";
 
 export function attachUserClientEvents(
     client: TelegramClient,
@@ -36,7 +37,16 @@ export function attachUserClientEvents(
 
             const rawText = String(message.text || message.message || "").trim();
             if (parseUserCommandTrigger(rawText)) {
-                await dispatchUserCommand(message, client, identity, receivedAtNs);
+                try {
+                    const res = await dispatchUserCommand(message, client, identity, receivedAtNs);
+                    if (res?.handled) {
+                        SessionHealthMonitor.recordOperationSuccess(identity.userId);
+                    }
+                } catch (err: unknown) {
+                    const msg = err instanceof Error ? err.message : String(err);
+                    const isAuth = /AUTH_KEY|SESSION_REVOKED|USER_DEACTIVATED/i.test(msg);
+                    SessionHealthMonitor.recordOperationFailure(identity.userId, isAuth);
+                }
             }
             return;
         }
