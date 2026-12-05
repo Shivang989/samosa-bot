@@ -1,7 +1,9 @@
 import { MongoClient, Db, Collection } from "mongodb";
+import { ensureResolvableDns, resolveMongoSrvUri } from "../../config/dns";
 import { ENV } from "../../config/env";
 import { DependencyHealth } from "../../core/common-types";
 import { logger } from "../../core/logger";
+import { ensureHelpIndexes } from "../../features/help/shared/collections";
 import {
     UserMemoryDoc,
     ConversationTurnDoc,
@@ -41,29 +43,46 @@ class MongoManager {
             return;
         }
 
-        this.primaryClient = new MongoClient(uri, {
+        ensureResolvableDns();
+        const resolvedUri = await resolveMongoSrvUri(uri);
+
+        const client = new MongoClient(resolvedUri, {
             maxPoolSize: 20,
             minPoolSize: 2,
             serverSelectionTimeoutMS: 10_000,
             socketTimeoutMS: 15_000
         });
 
-        await this.primaryClient.connect();
-        this.primaryDb = this.primaryClient.db();
+        try {
+            await client.connect();
+            const db = client.db();
+            this.primaryClient = client;
+            this.primaryDb = db;
 
-        this.primaryCollections = {
-            userMemories: this.primaryDb.collection<UserMemoryDoc>("user_memories"),
-            conversationTurns: this.primaryDb.collection<ConversationTurnDoc>("conversation_turns"),
-            assistPacks: this.primaryDb.collection<AssistPackDoc>("assist_packs"),
-            assistStickers: this.primaryDb.collection<AssistStickerDoc>("assist_stickers"),
-            assistEvents: this.primaryDb.collection<AssistEventDoc>("assist_events"),
-            vault: this.primaryDb.collection<VaultNoteDoc>("vault"),
-            cloneBackups: this.primaryDb.collection<CloneBackupDoc>("clone_backups"),
-            watchers: this.primaryDb.collection<ChatWatcherDoc>("watchers")
-        };
+            this.primaryCollections = {
+                userMemories: db.collection<UserMemoryDoc>("user_memories"),
+                conversationTurns: db.collection<ConversationTurnDoc>("conversation_turns"),
+                assistPacks: db.collection<AssistPackDoc>("assist_packs"),
+                assistStickers: db.collection<AssistStickerDoc>("assist_stickers"),
+                assistEvents: db.collection<AssistEventDoc>("assist_events"),
+                vault: db.collection<VaultNoteDoc>("vault"),
+                cloneBackups: db.collection<CloneBackupDoc>("clone_backups"),
+                watchers: db.collection<ChatWatcherDoc>("watchers")
+            };
 
-        await this.ensureIndexes(this.primaryCollections);
-        logger.info("mongo", "primary_connected");
+            await this.ensureIndexes(this.primaryCollections);
+            await ensureHelpIndexes().catch((err: unknown) => {
+                const message = err instanceof Error ? err.message : String(err);
+                logger.warn("mongo", "help_indexes_warning", { message });
+            });
+            logger.info("mongo", "primary_connected");
+        } catch (err) {
+            this.primaryClient = null;
+            this.primaryDb = null;
+            this.primaryCollections = null;
+            await client.close().catch(() => {});
+            throw err;
+        }
     }
 
     public async connectSecondaryBackup(uri: string = ENV.MONGO_SECONDARY_URI): Promise<void> {
@@ -71,7 +90,8 @@ class MongoManager {
         if (this.secondaryClient && this.secondaryDb) return;
 
         try {
-            this.secondaryClient = new MongoClient(uri, {
+            const resolvedSecondaryUri = await resolveMongoSrvUri(uri);
+            this.secondaryClient = new MongoClient(resolvedSecondaryUri, {
                 maxPoolSize: 5,
                 minPoolSize: 0,
                 serverSelectionTimeoutMS: 8_000,

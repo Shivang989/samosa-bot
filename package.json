@@ -7,7 +7,14 @@
     "typecheck": "tsc --noEmit",
     "build": "rm -rf dist && tsc",
     "test": "rm -rf .test-dist && tsc -p tsconfig.test.json && node --test .test-dist/tests/unit/*.test.js",
-    "start": "node --expose-gc dist/index.js"
+    "start": "node --expose-gc dist/index.js",
+    "smoke": "node dist/cli/smoke-test.js",
+    "service:start": "node dist/cli/supervisor.js start",
+    "service:stop": "node dist/cli/supervisor.js stop",
+    "service:restart": "node dist/cli/supervisor.js restart",
+    "service:status": "node dist/cli/supervisor.js status",
+    "service:logs": "node dist/cli/supervisor.js logs",
+    "service:recover-test": "node dist/cli/supervisor.js recover-test"
   },
   "dependencies": {
     "dotenv": "^16.4.5",

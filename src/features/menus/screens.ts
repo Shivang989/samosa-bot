@@ -108,7 +108,10 @@ export function buildHelpMenu(): ScreenOutput {
 
     return {
         text,
-        buttons: [[Button.inline("🔙 Back to Dashboard", Buffer.from("menu_home"))]]
+        buttons: [
+            [Button.inline("📚 Open Samosa Help Center", Buffer.from("helpcenter:home"))],
+            [Button.inline("🔙 Back to Dashboard", Buffer.from("menu_home"))]
+        ]
     };
 }
 

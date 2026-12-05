@@ -1,6 +1,7 @@
 import http from "http";
 import { DependencyHealth, SystemHealthSnapshot } from "../core/common-types";
 import { logger } from "../core/logger";
+import { handleWebHelpRequest } from "../features/help/adapters/web/web-help-server";
 
 export type HealthProbe = () => Promise<DependencyHealth[]>;
 
@@ -32,18 +33,39 @@ export async function startHealthServer(port: number): Promise<http.Server> {
         return healthServer;
     }
 
-    healthServer = http.createServer(async (req, res) => {
-        if (req.url === "/live") {
-            res.writeHead(200, { "Content-Type": "application/json" });
-            res.end(JSON.stringify({ service: "samosa", alive: true }));
-            return;
-        }
+    healthServer = http.createServer((req, res) => {
+        void (async () => {
+            try {
+                if (await handleWebHelpRequest(req, res)) {
+                    return;
+                }
 
-        const snapshot = await buildHealthSnapshot();
-        const statusCode = snapshot.ready ? 200 : 503;
+                const pathname = new URL(req.url || "/", "http://localhost").pathname;
+                if (pathname === "/live") {
+                    res.writeHead(200, { "Content-Type": "application/json" });
+                    res.end(JSON.stringify({ service: "samosa", alive: true }));
+                    return;
+                }
 
-        res.writeHead(statusCode, { "Content-Type": "application/json" });
-        res.end(JSON.stringify(snapshot));
+                const snapshot = await buildHealthSnapshot();
+                const statusCode = snapshot.ready ? 200 : 503;
+
+                res.writeHead(statusCode, { "Content-Type": "application/json" });
+                res.end(JSON.stringify(snapshot));
+            } catch (err: unknown) {
+                const message = err instanceof Error ? err.message : String(err);
+                logger.error("health", "http_request_error", {
+                    url: req.url || "/",
+                    message
+                });
+                if (!res.headersSent) {
+                    res.writeHead(503, { "Content-Type": "application/json" });
+                }
+                if (!res.writableEnded) {
+                    res.end(JSON.stringify({ ok: false, error: "SERVICE_UNAVAILABLE" }));
+                }
+            }
+        })();
     });
 
     await new Promise<void>((resolve) => {

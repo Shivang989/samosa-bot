@@ -5,6 +5,19 @@ import { ENV } from "../../config/env";
 import { DependencyHealth } from "../../core/common-types";
 import { logger } from "../../core/logger";
 
+export function loadHelpPermissionsMigrationSql(): string {
+    const candidatePaths = [
+        path.join(__dirname, "migrations", "002_help_permissions.sql"),
+        path.join(process.cwd(), "src", "data", "postgres", "migrations", "002_help_permissions.sql")
+    ];
+    for (const filePath of candidatePaths) {
+        if (fs.existsSync(filePath)) {
+            return fs.readFileSync(filePath, "utf8");
+        }
+    }
+    throw new Error("MIGRATION_FILE_MISSING: Could not locate 002_help_permissions.sql.");
+}
+
 export function loadInitialMigrationSql(): string {
     const candidatePaths = [
         path.join(__dirname, "migrations", "001_initial.sql"),
@@ -29,17 +42,27 @@ class PostgresManager {
         if (!connectionString) return;
         if (this.primaryPool) return;
 
-        this.primaryPool = new Pool({
+        const pool = new Pool({
             connectionString,
             max: 10,
             idleTimeoutMillis: 30_000,
             connectionTimeoutMillis: 5_000,
             statement_timeout: 5_000
         });
+        pool.on("error", (err: Error) => {
+            logger.warn("postgres", "primary_pool_error", { message: err.message });
+        });
 
-        await this.primaryPool.query("SELECT 1");
-        await this.runMigrations();
-        logger.info("postgres", "primary_connected_and_migrated");
+        try {
+            this.primaryPool = pool;
+            await pool.query("SELECT 1");
+            await this.runMigrations();
+            logger.info("postgres", "primary_connected_and_migrated");
+        } catch (err) {
+            this.primaryPool = null;
+            await pool.end().catch(() => {});
+            throw err;
+        }
     }
 
     public async connectSecondaryBackup(connectionString: string = ENV.POSTGRES_SECONDARY_URL): Promise<void> {
@@ -53,6 +76,9 @@ class PostgresManager {
                 idleTimeoutMillis: 30_000,
                 connectionTimeoutMillis: 5_000,
                 statement_timeout: 5_000
+            });
+            this.secondaryPool.on("error", (err: Error) => {
+                logger.warn("postgres", "secondary_pool_error", { message: err.message });
             });
             await this.secondaryPool.query("SELECT 1");
             logger.info("postgres", "secondary_backup_connected");
@@ -75,6 +101,13 @@ class PostgresManager {
             await client.query(
                 `INSERT INTO schema_migrations (version, name)
                  VALUES (1, '001_initial')
+                 ON CONFLICT (version) DO NOTHING`
+            );
+            const helpPermSql = loadHelpPermissionsMigrationSql();
+            await client.query(helpPermSql);
+            await client.query(
+                `INSERT INTO schema_migrations (version, name)
+                 VALUES (2, '002_help_permissions')
                  ON CONFLICT (version) DO NOTHING`
             );
             await client.query("COMMIT");

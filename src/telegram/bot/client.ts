@@ -3,6 +3,7 @@ import { StringSession } from "telegram/sessions";
 import { NewMessage } from "telegram/events";
 import { CallbackQuery } from "telegram/events/CallbackQuery";
 import { ENV } from "../../config/env";
+import { decryptField, encryptField } from "../../security/encrypt";
 import { DependencyHealth } from "../../core/common-types";
 import { logger } from "../../core/logger";
 import { PostgresStore } from "../../data/postgres/client";
@@ -28,7 +29,12 @@ class ConciergeBotManager {
     private async loadSavedSession(): Promise<string> {
         if (PostgresStore.isPrimaryReady()) {
             const saved = await operationsPostgresRepo.getSystemConfig(BOT_SESSION_CONFIG_KEY).catch(() => null);
-            if (saved) return saved.trim();
+            if (saved) {
+                const dec = decryptField(saved.trim());
+                if (dec.success && dec.data) {
+                    return dec.data.trim();
+                }
+            }
         }
         return "";
     }
@@ -36,7 +42,8 @@ class ConciergeBotManager {
     private async saveSession(sessionStr: string): Promise<void> {
         if (!sessionStr) return;
         if (PostgresStore.isPrimaryReady()) {
-            await operationsPostgresRepo.setSystemConfig(BOT_SESSION_CONFIG_KEY, sessionStr).catch(() => {});
+            const encrypted = encryptField(sessionStr);
+            await operationsPostgresRepo.setSystemConfig(BOT_SESSION_CONFIG_KEY, encrypted).catch(() => {});
         }
     }
 

@@ -30,6 +30,25 @@ class BotEventDispatcher {
         this.channelCommands.set(command.toLowerCase().replace(/^\//, ""), handler);
     }
 
+    public isCommandRegistered(command: string): boolean {
+        const clean = String(command || "").toLowerCase().replace(/^[/.#]+/, "").trim();
+        if (!clean) return false;
+        return (
+            this.dmCommands.has(clean) ||
+            this.groupCommands.has(clean) ||
+            this.channelCommands.has(clean)
+        );
+    }
+
+    public listRegisteredBotCommands(): string[] {
+        const names = new Set<string>([
+            ...this.dmCommands.keys(),
+            ...this.groupCommands.keys(),
+            ...this.channelCommands.keys()
+        ]);
+        return Array.from(names).sort();
+    }
+
     public async handleMessageEvent(event: any, bot: TelegramClient): Promise<void> {
         try {
             const message = event?.message;
