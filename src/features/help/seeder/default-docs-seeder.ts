@@ -322,6 +322,30 @@ export const BUILTIN_COMMANDS: readonly BuiltinCommandSpec[] = [
         visibility: { bot: true, userbot: false, web: true },
         tags: ["cancel", "abort", "reset"]
     },
+    {
+        commandKey: "faq",
+        commandName: "Frequently Asked Questions",
+        shortDescription: "Browse published Frequently Asked Questions for Samosa Bot and Userbot.",
+        categoryId: "help",
+        targetAudience: "both",
+        syntax: ".faq",
+        aliases: ["faqs"],
+        requiredPermissions: "USER",
+        platformVariants: {
+            bot: {
+                syntax: "/faq",
+                aliases: ["/faqs"],
+                usageInstructions: "Send /faq in Bot DM to browse categorized FAQs."
+            },
+            userbot: {
+                syntax: ".faq",
+                aliases: ["#faq", ".faqs"],
+                usageInstructions: "Run .faq in any chat to view Userbot FAQs."
+            }
+        },
+        visibility: { bot: true, userbot: true, web: true },
+        tags: ["faq", "questions", "help", "support"]
+    },
 
     // 3. AI Assistant & Memory
     {

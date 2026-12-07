@@ -4,6 +4,7 @@ import { Button } from "telegram/tl/custom/button";
 import { ENV } from "../../config/env";
 import { logger } from "../../core/logger";
 import { BotEvents } from "../../telegram/bot/events";
+import { DmFlowCoordinator } from "../../telegram/bot/flow-coordinator";
 import { ButtonRouter } from "../../telegram/router/buttons";
 import { BotMessageContext, extractTelegramId } from "../../telegram/types";
 import { buildMainDashboard, editMenuMessage, isUserSessionConnected } from "../menus/screens";
@@ -364,6 +365,9 @@ export async function handleDmuiInput(ctx: BotMessageContext): Promise<boolean> 
 }
 
 export function registerDmuiHandlers(): void {
+    DmFlowCoordinator.register("dmui_panel", (uid) => {
+        if (uid) return clearDmuiFlow(uid);
+    });
     BotEvents.registerInterceptor(handleDmuiInput);
 
     const rejectGroupOrChannel = async (ctx: BotMessageContext) => {

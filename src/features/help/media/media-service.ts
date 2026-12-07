@@ -4,7 +4,7 @@ import { HelpAudit } from "../audit/help-audit";
 import { HelpCache } from "../cache/help-cache";
 import { HelpPermissions } from "../permissions/help-permissions";
 import { getHelpCollections } from "../shared/collections";
-import { HelpMediaAssetType, HelpMediaDoc } from "../shared/types";
+import { HelpMediaAssetType, HelpMediaDoc, TelegramMediaReference } from "../shared/types";
 
 export interface RegisterMediaInput {
     mediaId?: string;
@@ -13,12 +13,8 @@ export interface RegisterMediaInput {
     assetType: HelpMediaAssetType;
     webUrl?: string;
     botFileId?: string;
-    userbotFileRef?: {
-        telegramId: string;
-        accessHash: string;
-        fileReferenceBase64: string;
-        mimeType?: string;
-    };
+    botFileRef?: TelegramMediaReference;
+    userbotFileRef?: TelegramMediaReference;
     mimeType?: string;
     fileSizeBytes?: number;
 }
@@ -40,22 +36,20 @@ export function normalizeMediaId(raw: string): string {
 
 export function extractTelegramMediaAsset(
     message: any,
-    platform: "bot" | "userbot"
+    platform: "bot" | "userbot",
+    sourceChatId?: string
 ): {
     assetType: HelpMediaAssetType;
     botFileId?: string;
-    userbotFileRef?: {
-        telegramId: string;
-        accessHash: string;
-        fileReferenceBase64: string;
-        mimeType?: string;
-    };
+    botFileRef?: TelegramMediaReference;
+    userbotFileRef?: TelegramMediaReference;
     mimeType?: string;
     fileSizeBytes?: number;
     suggestedName?: string;
 } | null {
     const media = message?.media;
     if (!media) return null;
+    const sourceMessageId = typeof message?.id === "number" ? message.id : undefined;
 
     if (media instanceof Api.MessageMediaPhoto || media.className === "MessageMediaPhoto") {
         const photo = media.photo;
@@ -66,27 +60,25 @@ export function extractTelegramMediaAsset(
             ? photo.fileReference
             : Buffer.from(photo.fileReference || []);
 
-        const botFileId =
-            platform === "bot"
-                ? typeof media.fileId === "string" && media.fileId
-                    ? media.fileId
-                    : `bot_photo_${String(photo.id)}`
-                : undefined;
+        const nativeRef: TelegramMediaReference = {
+            telegramId: String(photo.id),
+            accessHash: String(photo.accessHash ?? "0"),
+            fileReferenceBase64: fileRef.toString("base64"),
+            mimeType: "image/jpeg",
+            sourceChatId,
+            sourceMessageId
+        };
 
-        const userbotFileRef =
-            platform === "userbot"
-                ? {
-                      telegramId: String(photo.id),
-                      accessHash: String(photo.accessHash ?? "0"),
-                      fileReferenceBase64: fileRef.toString("base64"),
-                      mimeType: "image/jpeg"
-                  }
+        const rawBotFileId =
+            platform === "bot" && typeof media.fileId === "string" && media.fileId.trim()
+                ? media.fileId.trim()
                 : undefined;
 
         return {
             assetType: "image",
-            botFileId,
-            userbotFileRef,
+            botFileId: rawBotFileId,
+            botFileRef: platform === "bot" ? nativeRef : undefined,
+            userbotFileRef: platform === "userbot" ? nativeRef : undefined,
             mimeType: "image/jpeg",
             suggestedName: `photo_${String(photo.id)}`
         };
@@ -124,27 +116,25 @@ export function extractTelegramMediaAsset(
             ? doc.fileReference
             : Buffer.from(doc.fileReference || []);
 
-        const botFileId =
-            platform === "bot"
-                ? typeof media.fileId === "string" && media.fileId
-                    ? media.fileId
-                    : `bot_doc_${String(doc.id)}`
-                : undefined;
+        const nativeRef: TelegramMediaReference = {
+            telegramId: String(doc.id),
+            accessHash: String(doc.accessHash ?? "0"),
+            fileReferenceBase64: fileRef.toString("base64"),
+            mimeType: doc.mimeType ? String(doc.mimeType) : undefined,
+            sourceChatId,
+            sourceMessageId
+        };
 
-        const userbotFileRef =
-            platform === "userbot"
-                ? {
-                      telegramId: String(doc.id),
-                      accessHash: String(doc.accessHash ?? "0"),
-                      fileReferenceBase64: fileRef.toString("base64"),
-                      mimeType: doc.mimeType ? String(doc.mimeType) : undefined
-                  }
+        const rawBotFileId =
+            platform === "bot" && typeof media.fileId === "string" && media.fileId.trim()
+                ? media.fileId.trim()
                 : undefined;
 
         return {
             assetType,
-            botFileId,
-            userbotFileRef,
+            botFileId: rawBotFileId,
+            botFileRef: platform === "bot" ? nativeRef : undefined,
+            userbotFileRef: platform === "userbot" ? nativeRef : undefined,
             mimeType: doc.mimeType ? String(doc.mimeType) : undefined,
             fileSizeBytes: typeof doc.size === "number" ? doc.size : Number(doc.size || 0) || undefined,
             suggestedName: fileName || `${assetType}_${String(doc.id)}`
@@ -199,7 +189,10 @@ export class MediaLibraryService {
         }
 
         const hasAnyReference = Boolean(
-            input.webUrl?.trim() || input.botFileId?.trim() || input.userbotFileRef?.telegramId
+            input.webUrl?.trim() ||
+                input.botFileId?.trim() ||
+                input.botFileRef?.telegramId ||
+                input.userbotFileRef?.telegramId
         );
         if (!hasAnyReference) {
             throw new Error(
@@ -224,6 +217,7 @@ export class MediaLibraryService {
             assetType: input.assetType,
             webUrl: input.webUrl?.trim() || undefined,
             botFileId: input.botFileId?.trim() || undefined,
+            botFileRef: input.botFileRef,
             userbotFileRef: input.userbotFileRef,
             mimeType: input.mimeType?.trim() || undefined,
             fileSizeBytes: input.fileSizeBytes,
@@ -276,6 +270,10 @@ export class MediaLibraryService {
                 patch.botFileId !== undefined
                     ? patch.botFileId.trim() || undefined
                     : existing.botFileId,
+            botFileRef:
+                patch.botFileRef !== undefined
+                    ? patch.botFileRef
+                    : existing.botFileRef,
             userbotFileRef:
                 patch.userbotFileRef !== undefined
                     ? patch.userbotFileRef
@@ -443,19 +441,97 @@ export class MediaLibraryService {
         const { client, target, platform, media, caption } = params;
         try {
             if (platform === "bot") {
-                if (!media.botFileId) return false;
-                if (typeof (client as any).sendFile === "function") {
-                    await client.sendFile(target, {
-                        file: media.botFileId as any,
-                        caption: caption || media.description || media.name
-                    });
-                } else {
-                    await client.sendMessage(target, {
-                        file: media.botFileId as any,
-                        message: caption || media.description || media.name
-                    });
+                const effectiveCaption = caption || media.description || media.name;
+                const cleanBotFileId =
+                    media.botFileId &&
+                    !media.botFileId.startsWith("bot_photo_") &&
+                    !media.botFileId.startsWith("bot_doc_")
+                        ? media.botFileId
+                        : undefined;
+
+                const sendBotPayload = async (filePayload: any) => {
+                    if (typeof (client as any).sendFile === "function") {
+                        await client.sendFile(target, {
+                            file: filePayload,
+                            caption: effectiveCaption,
+                            supportsStreaming: media.assetType === "video" || media.assetType === "gif",
+                            forceDocument: media.assetType === "attachment"
+                        });
+                    } else {
+                        await client.sendMessage(target, {
+                            file: filePayload,
+                            message: effectiveCaption
+                        });
+                    }
+                };
+
+                if (cleanBotFileId) {
+                    await sendBotPayload(cleanBotFileId);
+                    return true;
                 }
-                return true;
+
+                if (media.botFileRef?.telegramId) {
+                    const bigInt = (await import("big-integer")).default;
+                    const buildBotInputMedia = (ref: TelegramMediaReference) => {
+                        const fileReference = Buffer.from(ref.fileReferenceBase64 || "", "base64");
+                        return media.assetType === "image"
+                            ? new Api.InputMediaPhoto({
+                                  id: new Api.InputPhoto({
+                                      id: bigInt(ref.telegramId),
+                                      accessHash: bigInt(ref.accessHash || "0"),
+                                      fileReference
+                                  })
+                              })
+                            : new Api.InputMediaDocument({
+                                  id: new Api.InputDocument({
+                                      id: bigInt(ref.telegramId),
+                                      accessHash: bigInt(ref.accessHash || "0"),
+                                      fileReference
+                                  })
+                              });
+                    };
+
+                    try {
+                        await sendBotPayload(buildBotInputMedia(media.botFileRef));
+                        return true;
+                    } catch (innerErr: unknown) {
+                        const errMsg = innerErr instanceof Error ? innerErr.message : String(innerErr);
+                        if (
+                            errMsg.includes("FILE_REFERENCE_EXPIRED") &&
+                            media.botFileRef.sourceChatId &&
+                            media.botFileRef.sourceMessageId &&
+                            typeof (client as any).getMessages === "function"
+                        ) {
+                            const msgs: any = await client
+                                .getMessages(media.botFileRef.sourceChatId, {
+                                    ids: [media.botFileRef.sourceMessageId]
+                                })
+                                .catch(() => null);
+                            const orig = Array.isArray(msgs) ? msgs[0] : null;
+                            const refreshed = orig
+                                ? extractTelegramMediaAsset(orig, "bot", media.botFileRef.sourceChatId)
+                                : null;
+                            if (refreshed?.botFileRef) {
+                                await getHelpCollections()
+                                    .media.updateOne(
+                                        { mediaId: media.mediaId },
+                                        { $set: { botFileRef: refreshed.botFileRef, updatedAt: new Date() } }
+                                    )
+                                    .catch(() => {});
+                                await sendBotPayload(buildBotInputMedia(refreshed.botFileRef));
+                                return true;
+                            }
+                        }
+                        throw innerErr;
+                    }
+                }
+
+                if (media.webUrl) {
+                    await sendBotPayload(media.webUrl);
+                    return true;
+                }
+
+                return false;
             }
 
             if (platform === "userbot") {

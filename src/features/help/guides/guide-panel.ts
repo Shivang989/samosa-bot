@@ -1,5 +1,6 @@
 import { Button } from "telegram/tl/custom/button";
 import { BotEvents } from "../../../telegram/bot/events";
+import { DmFlowCoordinator } from "../../../telegram/bot/flow-coordinator";
 import { ButtonRouter } from "../../../telegram/router/buttons";
 import { BotMessageContext } from "../../../telegram/types";
 import { editMenuMessage } from "../../menus/screens";
@@ -38,6 +39,7 @@ export function clearGuideFlowForTest(userId?: string): void {
 }
 
 function setGuideFlow(state: Omit<GuideFlowState, "expiresAt">): void {
+    void DmFlowCoordinator.activate(state.userId, "guide_panel");
     guideFlows.set(state.userId, {
         ...state,
         expiresAt: Date.now() + 10 * 60 * 1000
@@ -286,6 +288,7 @@ export async function handleGuideInput(ctx: BotMessageContext): Promise<boolean>
 }
 
 export function registerGuideEditorHandlers(): void {
+    DmFlowCoordinator.register("guide_panel", clearGuideFlowForTest);
     BotEvents.registerInterceptor(handleGuideInput);
 
     ButtonRouter.registerPrefix("guidemgr:", async (ctx) => {

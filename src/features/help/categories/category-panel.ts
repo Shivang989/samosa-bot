@@ -1,5 +1,6 @@
 import { Button } from "telegram/tl/custom/button";
 import { BotEvents } from "../../../telegram/bot/events";
+import { DmFlowCoordinator } from "../../../telegram/bot/flow-coordinator";
 import { ButtonRouter } from "../../../telegram/router/buttons";
 import { BotMessageContext } from "../../../telegram/types";
 import { editMenuMessage } from "../../menus/screens";
@@ -33,6 +34,7 @@ export function clearCategoryFlowForTest(userId?: string): void {
 }
 
 function setCategoryFlow(state: Omit<CategoryFlowState, "expiresAt">): void {
+    void DmFlowCoordinator.activate(state.userId, "category_panel");
     categoryFlows.set(state.userId, {
         ...state,
         expiresAt: Date.now() + 10 * 60 * 1000
@@ -317,6 +319,7 @@ export async function handleCategoryInput(ctx: BotMessageContext): Promise<boole
 }
 
 export function registerCategoryManagerHandlers(): void {
+    DmFlowCoordinator.register("category_panel", clearCategoryFlowForTest);
     BotEvents.registerInterceptor(handleCategoryInput);
 
     ButtonRouter.registerPrefix("catmgr:", async (ctx) => {

@@ -1,5 +1,6 @@
 import { Button } from "telegram/tl/custom/button";
 import { BotEvents } from "../../../telegram/bot/events";
+import { DmFlowCoordinator } from "../../../telegram/bot/flow-coordinator";
 import { ButtonRouter } from "../../../telegram/router/buttons";
 import { BotMessageContext } from "../../../telegram/types";
 import { editMenuMessage } from "../../menus/screens";
@@ -35,6 +36,7 @@ export function clearTutorialFlowForTest(userId?: string): void {
 }
 
 function setTutorialFlow(state: Omit<TutorialFlowState, "expiresAt">): void {
+    void DmFlowCoordinator.activate(state.userId, "tutorial_panel");
     tutorialFlows.set(state.userId, {
         ...state,
         expiresAt: Date.now() + 10 * 60 * 1000
@@ -300,6 +302,7 @@ export async function handleTutorialInput(ctx: BotMessageContext): Promise<boole
 }
 
 export function registerTutorialManagerHandlers(): void {
+    DmFlowCoordinator.register("tutorial_panel", clearTutorialFlowForTest);
     BotEvents.registerInterceptor(handleTutorialInput);
 
     ButtonRouter.registerPrefix("tutmgr:", async (ctx) => {

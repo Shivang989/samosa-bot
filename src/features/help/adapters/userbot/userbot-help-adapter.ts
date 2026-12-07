@@ -203,6 +203,34 @@ export async function renderUserbotCommandDetailText(params: {
 
 export function registerUserbotHelpCenterHandlers(): void {
     SpeedEngine.registerCommand({
+        name: ".faq",
+        aliases: [".faqs"],
+        mode: "PARALLEL_IO",
+        requiredRole: "USER",
+        description: "View Samosa Frequently Asked Questions",
+        handler: async (ctx) => {
+            const { message, client, identity } = ctx.input.payload as UserCommandPayload;
+            const prefixes = await getConfiguredPlatformPrefixes();
+            const p = prefixes.userbot[0] || ".";
+            const lang = await TranslationService.getOrDetectUserLanguage(identity.userId);
+            const faqs = await HelpCenterEngine.listFaqs({
+                platform: "userbot",
+                languageCode: lang
+            });
+            const lines = [
+                `❓ **Samosa Frequently Asked Questions (${faqs.length})**`,
+                `━━━━━━━━━━━━━━━━━━━━━━━━━━━━━`,
+                ...(faqs.length === 0
+                    ? ["_No published FAQs available yet._"]
+                    : faqs.slice(0, 8).map((f, idx) => `${idx + 1}. **Q: ${f.question}**\n   A: ${f.answer}`)),
+                ``,
+                `💡 _Open full Help Center:_ \`${p}help\``
+            ];
+            await ctx.timeTelegram(() => sendOrEditUserbotText(client, message, lines.join("\n")));
+        }
+    });
+
+    SpeedEngine.registerCommand({
         name: ".help",
         aliases: [".h", ".docs"],
         mode: "PARALLEL_IO",

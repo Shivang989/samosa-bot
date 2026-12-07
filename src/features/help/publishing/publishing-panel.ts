@@ -1,5 +1,6 @@
 import { Button } from "telegram/tl/custom/button";
 import { BotEvents } from "../../../telegram/bot/events";
+import { DmFlowCoordinator } from "../../../telegram/bot/flow-coordinator";
 import { ButtonRouter } from "../../../telegram/router/buttons";
 import { BotMessageContext } from "../../../telegram/types";
 import { formatLastConnectTimestamp } from "../../login/session-timestamp";
@@ -282,6 +283,7 @@ export async function handlePublishingInput(ctx: BotMessageContext): Promise<boo
 }
 
 export function registerPublishingAndRevisionHandlers(): void {
+    DmFlowCoordinator.register("publishing_panel", clearPublishingFlowForTest);
     BotEvents.registerInterceptor(handlePublishingInput);
 
     // Platform Visibility routes
@@ -304,6 +306,7 @@ export function registerPublishingAndRevisionHandlers(): void {
 
         if (ctx.data.startsWith("vismgr:pick:")) {
             const entityType = ctx.data.slice("vismgr:pick:".length) as RevisionEntityType;
+            await DmFlowCoordinator.activate(ctx.userId, "publishing_panel");
             publishingFlows.set(ctx.userId, {
                 userId: ctx.userId,
                 mode: "VIS_LOOKUP",

@@ -1,6 +1,7 @@
 import { Button } from "telegram/tl/custom/button";
 import { ENV } from "../../../../config/env";
 import { BotEvents } from "../../../../telegram/bot/events";
+import { DmFlowCoordinator } from "../../../../telegram/bot/flow-coordinator";
 import { ButtonRouter } from "../../../../telegram/router/buttons";
 import { BotMessageContext } from "../../../../telegram/types";
 import { editMenuMessage } from "../../../menus/screens";
@@ -288,7 +289,53 @@ export async function handleBotHelpSearchInput(ctx: BotMessageContext): Promise<
 }
 
 export function registerBotHelpCenterHandlers(): void {
+    DmFlowCoordinator.register("bot_help_search", (userId) => {
+        if (userId) botHelpSearchFlows.delete(userId);
+        else botHelpSearchFlows.clear();
+    });
     BotEvents.registerInterceptor(handleBotHelpSearchInput);
+
+    const openBotFaqScreen = async (ctx: BotMessageContext) => {
+        try {
+            const lang = await TranslationService.getOrDetectUserLanguage(ctx.senderId);
+            const faqs = await HelpCenterEngine.listFaqs({
+                platform: "bot",
+                languageCode: lang
+            });
+            const pageSize = 4;
+            const totalPages = Math.max(1, Math.ceil(faqs.length / pageSize));
+            const slice = faqs.slice(0, pageSize);
+            const lines = [
+                `❓ **Frequently Asked Questions (${faqs.length}) — Page 1/${totalPages}**`,
+                `━━━━━━━━━━━━━━━━━━━━━━━━━━━━━`,
+                ...(slice.length === 0
+                    ? ["_No published FAQs available yet._"]
+                    : slice.map(
+                          (f, idx) =>
+                              `${idx + 1}. **Q: ${f.question}**\n   **A:** ${f.answer}\n   _Guide: ${f.guideTitle}_`
+                      ))
+            ];
+            const buttons: ReturnType<typeof Button.inline>[][] = [];
+            if (faqs.length > pageSize) {
+                buttons.push([Button.inline("Next ➡️", Buffer.from("helpcenter:faqs:1"))]);
+            }
+            buttons.push([Button.inline("🏠 Help Home", Buffer.from("helpcenter:home"))]);
+            await ctx.bot.sendMessage(ctx.replyTarget, {
+                message: lines.join("\n"),
+                buttons
+            });
+        } catch (err: unknown) {
+            if (err instanceof HelpStorageUnavailableError) {
+                await ctx.bot.sendMessage(ctx.replyTarget, {
+                    message: "⚠️ **Help Center Temporarily Unavailable**\nThe documentation database is currently offline. Please try again in a moment."
+                });
+                return;
+            }
+            throw err;
+        }
+    };
+
+    BotEvents.registerDmCommand("faq", openBotFaqScreen);
 
     BotEvents.registerGroupCommand("help", async (ctx) => {
         await ctx.bot.sendMessage(ctx.replyTarget, {
@@ -352,6 +399,7 @@ export function registerBotHelpCenterHandlers(): void {
         }
 
         if (ctx.data === "helpcenter:search") {
+            await DmFlowCoordinator.activate(ctx.userId, "bot_help_search");
             botHelpSearchFlows.set(ctx.userId, Date.now() + 5 * 60 * 1000);
             await editMenuMessage(
                 ctx.event,
@@ -443,7 +491,7 @@ export function registerBotHelpCenterHandlers(): void {
 
             // Attempt media delivery if attached; never fail text display if media fails
             for (const asset of guide.mediaAssets) {
-                if (asset.botFileId) {
+                if (asset.botFileId || asset.botFileRef || asset.webUrl) {
                     await MediaService.deliverMediaWithFallback({
                         client: ctx.bot,
                         target: ctx.userId,
@@ -512,25 +560,52 @@ export function registerBotHelpCenterHandlers(): void {
         }
 
         if (ctx.data.startsWith("helpcenter:faqs:")) {
+            const page = Math.max(0, Number(ctx.data.slice("helpcenter:faqs:".length) || "0") || 0);
+            const pageSize = 4;
             const lang = await TranslationService.getOrDetectUserLanguage(ctx.userId, detectedLang);
             const faqs = await HelpCenterEngine.listFaqs({
                 platform: "bot",
                 languageCode: lang
             });
+            const totalPages = Math.max(1, Math.ceil(faqs.length / pageSize));
+            const safePage = Math.min(page, totalPages - 1);
+            const slice = faqs.slice(safePage * pageSize, (safePage + 1) * pageSize);
 
             const lines = [
-                `❓ **Frequently Asked Questions**`,
+                `❓ **Frequently Asked Questions (${faqs.length}) — Page ${safePage + 1}/${totalPages}**`,
                 `━━━━━━━━━━━━━━━━━━━━━━━━━━━━━`,
-                ...(faqs.length === 0
+                ...(slice.length === 0
                     ? ["_No published FAQs available yet._"]
-                    : faqs
-                          .slice(0, 8)
-                          .map((f) => `• **Q: ${f.question}**\n  A: ${f.answer}`))
+                    : slice.map(
+                          (f, idx) =>
+                              `${safePage * pageSize + idx + 1}. **Q: ${f.question}**\n   **A:** ${f.answer}\n   _Guide: ${f.guideTitle}_${f.relatedCommandKey ? ` (\`/${f.relatedCommandKey}\`)` : ""}`
+                      ))
             ];
 
-            await editMenuMessage(ctx.event, ctx.bot, lines.join("\n"), [
-                [Button.inline("🏠 Help Home", Buffer.from("helpcenter:home"))]
-            ]);
+            const seenGuides = new Set<string>();
+            const faqButtons: ReturnType<typeof Button.inline>[][] = [];
+            for (const f of slice) {
+                if (seenGuides.has(f.guideId)) continue;
+                seenGuides.add(f.guideId);
+                faqButtons.push([
+                    Button.inline(
+                        `📖 Open Guide: ${f.guideTitle.slice(0, 28)}`,
+                        Buffer.from(encodeSafeCallback("helpcenter:guide:", [f.guideId]))
+                    )
+                ]);
+            }
+
+            const nav: ReturnType<typeof Button.inline>[] = [];
+            if (safePage > 0) {
+                nav.push(Button.inline("⬅️ Prev", Buffer.from(`helpcenter:faqs:${safePage - 1}`)));
+            }
+            if ((safePage + 1) * pageSize < faqs.length) {
+                nav.push(Button.inline("Next ➡️", Buffer.from(`helpcenter:faqs:${safePage + 1}`)));
+            }
+            if (nav.length > 0) faqButtons.push(nav);
+            faqButtons.push([Button.inline("🏠 Help Home", Buffer.from("helpcenter:home"))]);
+
+            await editMenuMessage(ctx.event, ctx.bot, lines.join("\n"), faqButtons);
             return;
         }
 

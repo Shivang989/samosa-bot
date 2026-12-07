@@ -88,6 +88,7 @@ export interface LocalizedTutorialSummary {
 export interface LocalizedFaqEntry {
     guideId: string;
     guideTitle: string;
+    relatedCommandKey?: string;
     question: string;
     answer: string;
 }
@@ -191,6 +192,7 @@ export class UnifiedHelpCenterEngine {
                 const result: LocalizedCategoryView[] = [];
                 for (const cat of categories) {
                     const count = visibleCmds.filter((c) => c.categoryId === cat.categoryId).length;
+                    if (count === 0) continue;
                     const loc = await TranslationService.resolveLocalizedFields(
                         "category",
                         cat.categoryId,
@@ -615,6 +617,7 @@ export class UnifiedHelpCenterEngine {
                         faqs.push({
                             guideId: g.guideId,
                             guideTitle: loc.data.title,
+                            relatedCommandKey: g.relatedCommandKey,
                             question: b.title || loc.data.title,
                             answer: b.content
                         });

@@ -195,6 +195,15 @@ export interface HelpTutorialDoc {
 
 export type HelpMediaAssetType = "image" | "video" | "gif" | "attachment";
 
+export interface TelegramMediaReference {
+    telegramId: string;
+    accessHash: string;
+    fileReferenceBase64: string;
+    mimeType?: string;
+    sourceChatId?: string;
+    sourceMessageId?: number;
+}
+
 export interface HelpMediaDoc {
     _id?: ObjectId;
     mediaId: string;
@@ -203,12 +212,8 @@ export interface HelpMediaDoc {
     assetType: HelpMediaAssetType;
     webUrl?: string;
     botFileId?: string;
-    userbotFileRef?: {
-        telegramId: string;
-        accessHash: string;
-        fileReferenceBase64: string;
-        mimeType?: string;
-    };
+    botFileRef?: TelegramMediaReference;
+    userbotFileRef?: TelegramMediaReference;
     mimeType?: string;
     fileSizeBytes?: number;
     uploadedBy: string;

@@ -1,5 +1,6 @@
 import { Button } from "telegram/tl/custom/button";
 import { BotEvents } from "../../../telegram/bot/events";
+import { DmFlowCoordinator } from "../../../telegram/bot/flow-coordinator";
 import { ButtonRouter } from "../../../telegram/router/buttons";
 import { BotMessageContext } from "../../../telegram/types";
 import { editMenuMessage } from "../../menus/screens";
@@ -17,6 +18,7 @@ interface CommandFlowState {
         | "ADD_DESC"
         | "ADD_SYNTAX"
         | "ADD_ALIASES"
+        | "ADD_CATEGORY"
         | "EDIT_FIELD"
         | "VARIANT_INPUT"
         | "SEARCH_QUERY";
@@ -35,6 +37,7 @@ export function clearCommandFlowForTest(userId?: string): void {
 }
 
 function setCommandFlow(state: Omit<CommandFlowState, "expiresAt">): void {
+    void DmFlowCoordinator.activate(state.userId, "command_panel");
     commandFlows.set(state.userId, {
         ...state,
         expiresAt: Date.now() + 10 * 60 * 1000
@@ -378,6 +381,7 @@ export async function handleCommandInput(ctx: BotMessageContext): Promise<boolea
 }
 
 export function registerCommandManagerHandlers(): void {
+    DmFlowCoordinator.register("command_panel", clearCommandFlowForTest);
     BotEvents.registerInterceptor(handleCommandInput);
 
     ButtonRouter.registerPrefix("cmdmgr:", async (ctx) => {
@@ -413,12 +417,89 @@ export function registerCommandManagerHandlers(): void {
             const flow = getCommandFlow(ctx.userId);
             if (!flow?.draft?.commandKey) return;
             flow.draft.targetAudience = aud;
+            flow.draft.categoryId = flow.draft.categoryId || "general";
+
+            const aliasPreview =
+                flow.draft.aliases && flow.draft.aliases.length > 0
+                    ? flow.draft.aliases.map((a) => `\`${a}\``).join(", ")
+                    : "_None_";
 
             await editMenuMessage(
                 ctx.event,
                 ctx.bot,
-                `📋 **Preview New Command Documentation**\n\n• **Key:** \`${flow.draft.commandKey}\`\n• **Name:** ${flow.draft.commandName}\n• **Audience:** \`${aud}\`\n• **Syntax:** \`${flow.draft.syntax}\`\n• **Description:** ${flow.draft.shortDescription}\n\nSave as Draft or Publish immediately?`,
+                `📋 **Preview New Command Documentation**\n\n• **Key:** \`${flow.draft.commandKey}\`\n• **Name:** ${flow.draft.commandName}\n• **Category:** \`${flow.draft.categoryId}\`\n• **Audience:** \`${aud}\`\n• **Syntax:** \`${flow.draft.syntax}\`\n• **Aliases:** ${aliasPreview}\n• **Description:** ${flow.draft.shortDescription}\n\nSave as Draft or Publish immediately?`,
                 [
+                    [Button.inline(`📂 Select Category (${flow.draft.categoryId})`, Buffer.from("cmdmgr:addcatpick"))],
+                    [
+                        Button.inline("📝 Save as Draft", Buffer.from("cmdmgr:addsave:DRAFT")),
+                        Button.inline("🚀 Publish Now", Buffer.from("cmdmgr:addsave:PUBLISHED"))
+                    ],
+                    [Button.inline("❌ Cancel", Buffer.from("cmdmgr:home"))]
+                ]
+            );
+            return;
+        }
+
+        if (ctx.data === "cmdmgr:addcatpick") {
+            const flow = getCommandFlow(ctx.userId);
+            if (!flow?.draft?.commandKey) return;
+            flow.mode = "ADD_CATEGORY";
+
+            await CategoryService.ensureDefaultGeneralCategory(ctx.userId);
+            const categories = await CategoryService.listCategories({ includeDrafts: true });
+
+            const catButtons: ReturnType<typeof Button.inline>[][] = [];
+            for (let i = 0; i < Math.min(categories.length, 12); i += 2) {
+                const row = [
+                    Button.inline(
+                        `${categories[i].icon || "🗂️"} ${categories[i].name}`,
+                        Buffer.from(`cmdmgr:addcat:${categories[i].categoryId}`)
+                    )
+                ];
+                if (categories[i + 1]) {
+                    row.push(
+                        Button.inline(
+                            `${categories[i + 1].icon || "🗂️"} ${categories[i + 1].name}`,
+                            Buffer.from(`cmdmgr:addcat:${categories[i + 1].categoryId}`)
+                        )
+                    );
+                }
+                catButtons.push(row);
+            }
+            if (catButtons.length === 0) {
+                catButtons.push([Button.inline("📁 General Commands", Buffer.from("cmdmgr:addcat:general"))]);
+            }
+            catButtons.push([
+                Button.inline("⬅️ Back to Preview", Buffer.from(`cmdmgr:addaud:${flow.draft.targetAudience || "both"}`)),
+                Button.inline("❌ Cancel", Buffer.from("cmdmgr:home"))
+            ]);
+
+            await editMenuMessage(
+                ctx.event,
+                ctx.bot,
+                `📂 **Select Category** for \`${flow.draft.commandKey}\`:\n\nChoose which Help Center category this command belongs to:`,
+                catButtons
+            );
+            return;
+        }
+
+        if (ctx.data.startsWith("cmdmgr:addcat:")) {
+            const categoryId = ctx.data.slice("cmdmgr:addcat:".length).trim() || "general";
+            const flow = getCommandFlow(ctx.userId);
+            if (!flow?.draft?.commandKey) return;
+            flow.draft.categoryId = categoryId;
+
+            const aliasPreview =
+                flow.draft.aliases && flow.draft.aliases.length > 0
+                    ? flow.draft.aliases.map((a) => `\`${a}\``).join(", ")
+                    : "_None_";
+
+            await editMenuMessage(
+                ctx.event,
+                ctx.bot,
+                `📋 **Preview New Command Documentation**\n\n• **Key:** \`${flow.draft.commandKey}\`\n• **Name:** ${flow.draft.commandName}\n• **Category:** \`${categoryId}\`\n• **Audience:** \`${flow.draft.targetAudience || "both"}\`\n• **Syntax:** \`${flow.draft.syntax}\`\n• **Aliases:** ${aliasPreview}\n• **Description:** ${flow.draft.shortDescription}\n\nSave as Draft or Publish immediately?`,
+                [
+                    [Button.inline(`📂 Select Category (${categoryId})`, Buffer.from("cmdmgr:addcatpick"))],
                     [
                         Button.inline("📝 Save as Draft", Buffer.from("cmdmgr:addsave:DRAFT")),
                         Button.inline("🚀 Publish Now", Buffer.from("cmdmgr:addsave:PUBLISHED"))
@@ -442,6 +523,7 @@ export function registerCommandManagerHandlers(): void {
                         commandKey: flow.draft.commandKey!,
                         commandName: flow.draft.commandName!,
                         shortDescription: flow.draft.shortDescription!,
+                        categoryId: flow.draft.categoryId || "general",
                         syntax: flow.draft.syntax!,
                         aliases: flow.draft.aliases,
                         targetAudience: flow.draft.targetAudience || "both",

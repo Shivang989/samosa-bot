@@ -1,5 +1,6 @@
 import { Button } from "telegram/tl/custom/button";
 import { BotEvents } from "../../../telegram/bot/events";
+import { DmFlowCoordinator } from "../../../telegram/bot/flow-coordinator";
 import { ButtonRouter } from "../../../telegram/router/buttons";
 import { BotMessageContext } from "../../../telegram/types";
 import { editMenuMessage } from "../../menus/screens";
@@ -25,6 +26,7 @@ export function clearMediaFlowForTest(userId?: string): void {
 }
 
 function setMediaFlow(state: Omit<MediaFlowState, "expiresAt">): void {
+    void DmFlowCoordinator.activate(state.userId, "media_panel");
     mediaFlows.set(state.userId, {
         ...state,
         expiresAt: Date.now() + 10 * 60 * 1000
@@ -87,7 +89,7 @@ export async function buildMediaInspectView(mediaId: string): Promise<{
         `━━━━━━━━━━━━━━━━━━━━━━━━━━━━━`,
         `• **Type:** \`${media.assetType}\``,
         `• **Description:** ${media.description || "_None_"}`,
-        `• **Bot Reference:** ${media.botFileId ? "✅ Stored" : "⚪ Not Set"}`,
+        `• **Bot Reference:** ${media.botFileId || media.botFileRef ? "✅ Stored" : "⚪ Not Set"}`,
         `• **Userbot MTProto Ref:** ${media.userbotFileRef ? "✅ Stored" : "⚪ Not Set"}`,
         `• **Web URL:** ${media.webUrl ? `\`${media.webUrl}\`` : "⚪ Not Set"}`,
         `• **Referenced By:** \`${refs.guideIds.length}\` guides, \`${refs.tutorialIds.length}\` tutorials`
@@ -126,7 +128,7 @@ export async function handleMediaInput(ctx: BotMessageContext): Promise<boolean>
 
     try {
         if (flow.mode === "UPLOAD_ASSET") {
-            const extracted = extractTelegramMediaAsset(ctx.message, "bot");
+            const extracted = extractTelegramMediaAsset(ctx.message, "bot", String(ctx.replyTarget));
             if (extracted) {
                 mediaFlows.delete(ctx.senderId);
                 const label = raw || extracted.suggestedName || "Documentation Media";
@@ -137,6 +139,7 @@ export async function handleMediaInput(ctx: BotMessageContext): Promise<boolean>
                         description: raw || "",
                         assetType: extracted.assetType,
                         botFileId: extracted.botFileId,
+                        botFileRef: extracted.botFileRef,
                         mimeType: extracted.mimeType,
                         fileSizeBytes: extracted.fileSizeBytes
                     }
@@ -236,6 +239,7 @@ export async function handleMediaInput(ctx: BotMessageContext): Promise<boolean>
 }
 
 export function registerMediaLibraryHandlers(): void {
+    DmFlowCoordinator.register("media_panel", clearMediaFlowForTest);
     BotEvents.registerInterceptor(handleMediaInput);
 
     ButtonRouter.registerPrefix("mediamgr:", async (ctx) => {

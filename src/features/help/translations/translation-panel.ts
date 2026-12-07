@@ -1,5 +1,6 @@
 import { Button } from "telegram/tl/custom/button";
 import { BotEvents } from "../../../telegram/bot/events";
+import { DmFlowCoordinator } from "../../../telegram/bot/flow-coordinator";
 import { ButtonRouter } from "../../../telegram/router/buttons";
 import { BotMessageContext } from "../../../telegram/types";
 import { editMenuMessage } from "../../menus/screens";
@@ -22,6 +23,7 @@ export function clearTranslationFlowForTest(userId?: string): void {
 }
 
 function setTranslationFlow(state: Omit<TranslationFlowState, "expiresAt">): void {
+    void DmFlowCoordinator.activate(state.userId, "translation_panel");
     translationFlows.set(state.userId, {
         ...state,
         expiresAt: Date.now() + 10 * 60 * 1000
@@ -205,6 +207,7 @@ export async function handleTranslationInput(ctx: BotMessageContext): Promise<bo
 }
 
 export function registerLanguageManagerHandlers(): void {
+    DmFlowCoordinator.register("translation_panel", clearTranslationFlowForTest);
     BotEvents.registerInterceptor(handleTranslationInput);
 
     ButtonRouter.registerPrefix("langmgr:", async (ctx) => {

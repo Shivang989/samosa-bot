@@ -1,5 +1,6 @@
 import { Button } from "telegram/tl/custom/button";
 import { BotEvents } from "../../../telegram/bot/events";
+import { DmFlowCoordinator } from "../../../telegram/bot/flow-coordinator";
 import { ButtonRouter } from "../../../telegram/router/buttons";
 import { BotMessageContext } from "../../../telegram/types";
 import { editMenuMessage } from "../../menus/screens";
@@ -87,6 +88,10 @@ export async function handleAdminSearchTestInput(ctx: BotMessageContext): Promis
 }
 
 export function registerSearchPanelHandlers(): void {
+    DmFlowCoordinator.register("search_panel", (uid) => {
+        if (uid) panelSearchFlows.delete(uid);
+        else panelSearchFlows.clear();
+    });
     BotEvents.registerInterceptor(handleAdminSearchTestInput);
 
     ButtonRouter.registerPrefix("searchmgr:", async (ctx) => {

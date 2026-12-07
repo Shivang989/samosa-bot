@@ -113,6 +113,10 @@ export const HINDI_COMMAND_TRANSLATIONS: Readonly<
         commandName: "सक्रिय इनपुट रद्द करें",
         shortDescription: "बॉट DM में चल रहे किसी भी बहु-चरणीय इंटरैक्टिव कार्य को रद्द करें।"
     },
+    faq: {
+        commandName: "अक्सर पूछे जाने वाले प्रश्न (FAQ)",
+        shortDescription: "समोसा बॉट और यूज़रबॉट के लिए प्रकाशित अक्सर पूछे जाने वाले प्रश्न देखें।"
+    },
 
     // 3. AI Assistant & Memory
     assist: {

@@ -1,6 +1,7 @@
 import { Api, TelegramClient } from "telegram";
 import { logger } from "../../core/logger";
 import { ButtonRouter } from "../router/buttons";
+import { DmFlowCoordinator } from "./flow-coordinator";
 import {
     BotInputInterceptor,
     BotMessageContext,
@@ -159,6 +160,9 @@ class BotEventDispatcher {
 
                 const dmHandler = this.dmCommands.get(cmdName);
                 if (dmHandler) {
+                    if (cmdName !== "default" && cmdName !== "cancel") {
+                        await DmFlowCoordinator.clearAll(ctx.senderId);
+                    }
                     await dmHandler(ctx, argText);
                     return;
                 }

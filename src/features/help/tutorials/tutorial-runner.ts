@@ -67,7 +67,7 @@ export async function renderBotTutorialStepScreen(params: {
     // Deliver step media asset if present (never blocks text if delivery fails)
     if (step.mediaId && params.botClient) {
         const asset = await MediaService.getMedia(step.mediaId);
-        if (asset?.botFileId) {
+        if (asset && (asset.botFileId || asset.botFileRef || asset.webUrl)) {
             await MediaService.deliverMediaWithFallback({
                 client: params.botClient,
                 target: params.userId,
