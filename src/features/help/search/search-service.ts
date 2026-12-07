@@ -1,5 +1,5 @@
 import { HelpCache } from "../cache/help-cache";
-import { getHelpCollections } from "../shared/collections";
+import { getHelpCollections, isHelpDbAvailable } from "../shared/collections";
 import {
     formatSyntaxForPlatform,
     getConfiguredPlatformPrefixes
@@ -295,6 +295,7 @@ export class CentralizedSearchService {
         publishedTutorials: number;
         cacheVersion: number;
     }> {
+        if (!isHelpDbAvailable()) return { publishedCommands: 0, publishedGuides: 0, publishedCategories: 0, publishedTutorials: 0, cacheVersion: await HelpCache.getPublishedVersion() };
         const cols = getHelpCollections();
         const [publishedCommands, publishedGuides, publishedCategories, publishedTutorials, cacheVersion] =
             await Promise.all([

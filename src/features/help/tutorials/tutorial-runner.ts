@@ -3,6 +3,7 @@ import { Button } from "telegram/tl/custom/button";
 import { ButtonRouter } from "../../../telegram/router/buttons";
 import { editMenuMessage } from "../../menus/screens";
 import { MediaService } from "../media/media-service";
+import { decodeSafeCallback, encodeSafeCallback } from "../shared/callback-codec";
 import { getConfiguredPlatformPrefixes } from "../shared/prefix-config";
 import { TranslationService } from "../translations/translation-service";
 import {
@@ -102,7 +103,7 @@ export async function renderBotTutorialStepScreen(params: {
             buttons.push([
                 Button.inline(
                     `${opt.optionId}. ${opt.label}`,
-                    Buffer.from(`helptut:ans:${tut.tutorialId}:${safeIdx}:${opt.optionId}`)
+                    Buffer.from(encodeSafeCallback("helptut:ans:", [tut.tutorialId, safeIdx, opt.optionId]))
                 )
             ]);
         }
@@ -111,7 +112,7 @@ export async function renderBotTutorialStepScreen(params: {
     const navRow: ReturnType<typeof Button.inline>[] = [];
     if (safeIdx > 0) {
         navRow.push(
-            Button.inline("⬅️ Previous", Buffer.from(`helptut:step:${tut.tutorialId}:${safeIdx - 1}`))
+            Button.inline("⬅️ Previous", Buffer.from(encodeSafeCallback("helptut:step:", [tut.tutorialId, safeIdx - 1])))
         );
     }
     if (quizSolved) {
@@ -119,12 +120,12 @@ export async function renderBotTutorialStepScreen(params: {
             navRow.push(
                 Button.inline(
                     "Next Step ➡️",
-                    Buffer.from(`helptut:step:${tut.tutorialId}:${safeIdx + 1}`)
+                    Buffer.from(encodeSafeCallback("helptut:step:", [tut.tutorialId, safeIdx + 1]))
                 )
             );
         } else {
             navRow.push(
-                Button.inline("✅ Complete Tutorial", Buffer.from(`helptut:done:${tut.tutorialId}`))
+                Button.inline("✅ Complete Tutorial", Buffer.from(encodeSafeCallback("helptut:done:", [tut.tutorialId])))
             );
         }
     }
@@ -243,7 +244,8 @@ export async function renderUserbotTutorialStepText(params: {
 export function registerBotTutorialRunnerHandlers(): void {
     ButtonRouter.registerPrefix("helptut:", async (ctx) => {
         if (ctx.data.startsWith("helptut:start:")) {
-            const tutId = ctx.data.slice("helptut:start:".length);
+            const _sP = decodeSafeCallback("helptut:start:", ctx.data);
+            const tutId = _sP ? _sP.join(":") : ctx.data.slice("helptut:start:".length);
             const screen = await renderBotTutorialStepScreen({
                 userId: ctx.userId,
                 tutorialId: tutId,
@@ -255,9 +257,9 @@ export function registerBotTutorialRunnerHandlers(): void {
         }
 
         if (ctx.data.startsWith("helptut:step:")) {
-            const parts = ctx.data.split(":");
-            const tutId = parts[2];
-            const stepIndex = Number(parts[3] || "0") || 0;
+            const parts = decodeSafeCallback("helptut:step:", ctx.data) || [];
+            const tutId = parts[0] || "";
+            const stepIndex = Number(parts[1] || "0") || 0;
             const screen = await renderBotTutorialStepScreen({
                 userId: ctx.userId,
                 tutorialId: tutId,
@@ -269,10 +271,10 @@ export function registerBotTutorialRunnerHandlers(): void {
         }
 
         if (ctx.data.startsWith("helptut:ans:")) {
-            const parts = ctx.data.split(":");
-            const tutId = parts[2];
-            const stepIndex = Number(parts[3] || "0") || 0;
-            const optionId = parts[4] || "";
+            const parts = decodeSafeCallback("helptut:ans:", ctx.data) || [];
+            const tutId = parts[0] || "";
+            const stepIndex = Number(parts[1] || "0") || 0;
+            const optionId = parts[2] || "";
 
             const lang = await TranslationService.getOrDetectUserLanguage(ctx.userId);
             const tut = await TutorialService.getLocalizedTutorialForUser(tutId, "bot", lang);
@@ -304,7 +306,8 @@ export function registerBotTutorialRunnerHandlers(): void {
         }
 
         if (ctx.data.startsWith("helptut:done:")) {
-            const tutId = ctx.data.slice("helptut:done:".length);
+            const _dP = decodeSafeCallback("helptut:done:", ctx.data);
+            const tutId = _dP ? _dP.join(":") : ctx.data.slice("helptut:done:".length);
             await TutorialService.markTutorialCompleted(ctx.userId, tutId);
             const lang = await TranslationService.getOrDetectUserLanguage(ctx.userId);
             const tut = await TutorialService.getLocalizedTutorialForUser(tutId, "bot", lang);
@@ -314,7 +317,7 @@ export function registerBotTutorialRunnerHandlers(): void {
                 buttons.push([
                     Button.inline(
                         `📘 Open Command (${tut.relatedCommandKey})`,
-                        Buffer.from(`helpcenter:cmd:${tut.relatedCommandKey}`)
+                        Buffer.from(encodeSafeCallback("helpcenter:cmd:", [tut.relatedCommandKey]))
                     )
                 ]);
             }

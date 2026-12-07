@@ -11,6 +11,7 @@ import threading
 import time
 import platform
 import tarfile
+import urllib.error
 import urllib.request
 
 
@@ -88,6 +89,14 @@ def fetch_json(path: str) -> dict:
     try:
         with urllib.request.urlopen(f"{HEALTH_BASE}{path}", timeout=2.0) as resp:
             return json.loads(resp.read().decode("utf-8"))
+    except urllib.error.HTTPError as exc:
+        try:
+            parsed = json.loads(exc.read().decode("utf-8"))
+            if isinstance(parsed, dict):
+                return parsed
+        except Exception:
+            pass
+        return {"ok": False, "error": str(exc)}
     except Exception as exc:
         return {"ok": False, "error": str(exc)}
 class SamosaSupervisor:
@@ -163,7 +172,18 @@ class SamosaSupervisor:
             if not ok:
                 self.last_build_status = "Dependency install failed"
                 return False
-        if not os.path.isfile("dist/index.js"):
+        needs_build = not os.path.isfile("dist/index.js")
+        if not needs_build:
+            dist_mt = os.path.getmtime("dist/index.js")
+            for wf in ("package.json", "tsconfig.json"):
+                if os.path.isfile(wf) and os.path.getmtime(wf) > dist_mt:
+                    needs_build = True
+            if not needs_build and os.path.isdir("src"):
+                for r, _, fs_list in os.walk("src"):
+                    if any(fn.endswith(".ts") and os.path.getmtime(os.path.join(r, fn)) > dist_mt for fn in fs_list):
+                        needs_build = True
+                        break
+        if needs_build:
             self.append_log("Compiling TypeScript runtime...")
             ok, _ = self.run_npm_task(["run", "build"], timeout=120)
             self.last_build_status = "Built (dist/index.js ready)" if ok else "Build failed"
@@ -236,7 +256,7 @@ class SamosaSupervisor:
         healthz = fetch_json("/healthz") if running else {"status": "stopped"}
         readyz = fetch_json("/readyz") if running else {"ready": False}
 
-        health_ok = running and (healthz.get("status") == "ok" or healthz.get("ok") is True)
+        health_ok = running and (healthz.get("status") == "ok" or healthz.get("ok") is True or healthz.get("alive") is True)
         if health_ok and self.healthy_mono is None:
             self.healthy_mono = time.monotonic()
 
@@ -292,7 +312,7 @@ def render_kpi_cards(snap: dict) -> str:
     pills = []
     for d in deps:
         name = html.escape(str(d.get("name", "dep")))
-        ok = bool(d.get("healthy", d.get("ok", False)))
+        ok = bool(d.get("healthy", d.get("ok", d.get("state") in ("HEALTHY", "UNCONFIGURED"))))
         bg = "#14532d" if ok else "#7f1d1d"
         icon = "●" if ok else "○"
         pills.append(f"<span style='background:{bg};color:#fff;padding:3px 9px;border-radius:12px;font-size:12px;margin-right:6px'>{icon} {name}</span>")
@@ -386,7 +406,7 @@ def ui_env_audit() -> str:
         ("ENCRYPTION_KEY", True),
         ("OWNER_IDS", True),
         ("MONGO_PRIMARY_URI", True),
-        ("POSTGRES_PRIMARY_URI", False),
+        ("POSTGRES_PRIMARY_URL", False),
         ("GEMINI_API_KEY", False),
         ("OPENAI_API_KEY", False),
         ("PANEL_PASS", False),

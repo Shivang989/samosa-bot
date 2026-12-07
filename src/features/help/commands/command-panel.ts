@@ -4,6 +4,7 @@ import { ButtonRouter } from "../../../telegram/router/buttons";
 import { BotMessageContext } from "../../../telegram/types";
 import { editMenuMessage } from "../../menus/screens";
 import { CategoryService } from "../categories/category-service";
+import { canAccessDocumentationManager } from "../permissions/help-permissions";
 import { HelpPermissions } from "../permissions/help-permissions";
 import { HelpTargetAudience } from "../shared/types";
 import { CommandService, CreateCommandInput, normalizeCommandKey } from "./command-service";
@@ -380,6 +381,7 @@ export function registerCommandManagerHandlers(): void {
     BotEvents.registerInterceptor(handleCommandInput);
 
     ButtonRouter.registerPrefix("cmdmgr:", async (ctx) => {
+        if (!(await canAccessDocumentationManager(ctx.userId))) { if (typeof ctx.event?.answer === "function") await ctx.event.answer({ message: "⛔ Documentation access required.", alert: true }).catch(() => {}); return; }
         if (ctx.data === "cmdmgr:home") {
             commandFlows.delete(ctx.userId);
             const view = buildCommandManagerMenuView();

@@ -4,6 +4,7 @@ import { ButtonRouter } from "../../../telegram/router/buttons";
 import { BotMessageContext } from "../../../telegram/types";
 import { editMenuMessage } from "../../menus/screens";
 import { HelpPlatform } from "../shared/types";
+import { canAccessDocumentationManager } from "../permissions/help-permissions";
 import { SearchService } from "./search-service";
 
 interface PanelSearchFlow {
@@ -89,6 +90,7 @@ export function registerSearchPanelHandlers(): void {
     BotEvents.registerInterceptor(handleAdminSearchTestInput);
 
     ButtonRouter.registerPrefix("searchmgr:", async (ctx) => {
+        if (!(await canAccessDocumentationManager(ctx.userId))) { if (typeof ctx.event?.answer === "function") await ctx.event.answer({ message: "⛔ Documentation access required.", alert: true }).catch(() => {}); return; }
         if (ctx.data === "searchmgr:home") {
             panelSearchFlows.delete(ctx.userId);
             const view = await buildSearchDiscoveryPanelView();

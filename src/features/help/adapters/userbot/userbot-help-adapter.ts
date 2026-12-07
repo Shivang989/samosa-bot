@@ -1,4 +1,6 @@
 import { TelegramClient } from "telegram";
+import { logger } from "../../../../core/logger";
+import { HelpStorageUnavailableError } from "../../shared/collections";
 import { SpeedEngine } from "../../../../speed/engine";
 import { UserCommandPayload } from "../../../../telegram/types";
 import { MediaService } from "../../media/media-service";
@@ -10,54 +12,20 @@ import { renderUserbotTutorialStepText } from "../../tutorials/tutorial-runner";
 
 const MAX_TELEGRAM_MESSAGE_CHARS = 3900;
 
-async function sendOrEditUserbotText(
-    client: TelegramClient,
-    message: any,
-    text: string
-): Promise<void> {
-    if (text.length <= MAX_TELEGRAM_MESSAGE_CHARS) {
-        if (typeof message?.edit === "function") {
-            try {
-                await message.edit({ text });
-                return;
-            } catch {}
-        }
-        if (message?.peerId && typeof client?.sendMessage === "function") {
-            await client.sendMessage(message.peerId, { message: text }).catch(() => {});
-        }
-        return;
-    }
-
-    // Split long documentation output cleanly at newline boundaries
-    const chunks: string[] = [];
-    let remaining = text;
-    while (remaining.length > MAX_TELEGRAM_MESSAGE_CHARS) {
-        let splitIdx = remaining.lastIndexOf("\n", MAX_TELEGRAM_MESSAGE_CHARS);
-        if (splitIdx <= 0) splitIdx = MAX_TELEGRAM_MESSAGE_CHARS;
-        chunks.push(remaining.slice(0, splitIdx));
-        remaining = remaining.slice(splitIdx).replace(/^\n+/, "");
-    }
-    if (remaining.length > 0) {
-        chunks.push(remaining);
-    }
-
+function isBenignEditError(err: unknown): boolean { return /MESSAGE_NOT_MODIFIED/i.test(err instanceof Error ? err.message : String(err)); }
+async function safeSendUserbotChunk(client: TelegramClient, peerId: any, text: string, chunkIndex: number): Promise<void> {
+    if (!peerId || typeof client?.sendMessage !== "function") return;
+    try { await client.sendMessage(peerId, { message: text }); } catch (err: unknown) { logger.error("userbot_help", "send_message_failed", { chunkIndex, message: err instanceof Error ? err.message : String(err) }); }
+}
+async function sendOrEditUserbotText(client: TelegramClient, message: any, text: string): Promise<void> {
+    const chunks: string[] = []; let rem = text;
+    while (rem.length > MAX_TELEGRAM_MESSAGE_CHARS) { let idx = rem.lastIndexOf("\n", MAX_TELEGRAM_MESSAGE_CHARS); if (idx <= 0) idx = MAX_TELEGRAM_MESSAGE_CHARS; chunks.push(rem.slice(0, idx)); rem = rem.slice(idx).replace(/^\n+/, ""); }
+    if (rem.length > 0 || chunks.length === 0) chunks.push(rem);
     if (typeof message?.edit === "function") {
-        try {
-            await message.edit({ text: chunks[0] });
-            for (let i = 1; i < chunks.length; i++) {
-                if (message?.peerId && typeof client?.sendMessage === "function") {
-                    await client.sendMessage(message.peerId, { message: chunks[i] }).catch(() => {});
-                }
-            }
-            return;
-        } catch {}
+        try { await message.edit({ text: chunks[0] }); for (let i = 1; i < chunks.length; i++) await safeSendUserbotChunk(client, message?.peerId, chunks[i], i); return; }
+        catch (err: unknown) { if (isBenignEditError(err)) return; logger.warn("userbot_help", "edit_fallback_to_send", { messageId: message?.id ?? null, message: err instanceof Error ? err.message : String(err) }); }
     }
-
-    if (message?.peerId && typeof client?.sendMessage === "function") {
-        for (const chunk of chunks) {
-            await client.sendMessage(message.peerId, { message: chunk }).catch(() => {});
-        }
-    }
+    for (let i = 0; i < chunks.length; i++) await safeSendUserbotChunk(client, message?.peerId, chunks[i], i);
 }
 
 export async function renderUserbotLandingText(params: {
@@ -242,6 +210,7 @@ export function registerUserbotHelpCenterHandlers(): void {
         description: "Open the unified Samosa Userbot Help Center, search commands, guides, and tutorials",
         handler: async (ctx) => {
             const { message, client, identity } = ctx.input.payload as UserCommandPayload;
+            try {
             const role: "OWNER" | "USER" = identity.role === "OWNER" ? "OWNER" : "USER";
             const args = ctx.input.args.slice(1);
             const sub = (args[0] || "").toLowerCase().trim();
@@ -545,6 +514,7 @@ export function registerUserbotHelpCenterHandlers(): void {
                 commandKey: cleanCmdKey
             });
             await ctx.timeTelegram(() => sendOrEditUserbotText(client, message, detailText));
+            } catch (err: unknown) { if (err instanceof HelpStorageUnavailableError) { await ctx.timeTelegram(() => sendOrEditUserbotText(client, message, "⚠️ **Help Center Temporarily Unavailable**\nThe documentation database is currently offline.")); return; } throw err; }
         }
     });
 }

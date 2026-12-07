@@ -134,10 +134,11 @@ export class UnifiedHelpCenterEngine {
         return HelpCache.getOrLoad(
             `landing:${platform}:${lang}:${role}`,
             async () => {
+                const cols = getHelpCollections();
                 const [categories, commandsRes, guidesCount, tutorials, languages] = await Promise.all([
                     this.listCategories(params),
                     this.listCommands({ ...params, page: 0, pageSize: 500 }),
-                    getHelpCollections().guides.countDocuments({
+                    cols.guides.countDocuments({
                         status: "PUBLISHED",
                         [`visibility.${platform}`]: true
                     }),

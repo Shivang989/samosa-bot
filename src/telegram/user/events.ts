@@ -24,8 +24,8 @@ export function attachUserClientEvents(
         const msgId = String(message.id || "");
         if (msgId) {
             const lockKey = `update:${identity.userId}:${chatId}:${msgId}`;
-            const acquired = await redisLocks.acquireLock(lockKey, 30);
-            if (!acquired) {
+            const lockRes = await redisLocks.acquireDedupeLock(lockKey, 30);
+            if (!lockRes.acquired) {
                 return;
             }
         }

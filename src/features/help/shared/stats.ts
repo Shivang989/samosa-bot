@@ -1,7 +1,7 @@
 import { MongoStore } from "../../../data/mongo/client";
 import { PostgresStore } from "../../../data/postgres/client";
 import { HelpAudit } from "../audit/help-audit";
-import { getHelpCollections } from "./collections";
+import { getHelpCollections, isHelpDbAvailable } from "./collections";
 import { HelpDashboardStats, SupportedLanguageConfig } from "./types";
 
 const LANGUAGES_CONFIG_KEY = "help_supported_languages";
@@ -49,6 +49,7 @@ export async function getConfiguredLanguages(): Promise<SupportedLanguageConfig[
 }
 
 export async function fetchDocumentationDashboardStats(): Promise<HelpDashboardStats> {
+    if (!isHelpDbAvailable()) { const l = await getConfiguredLanguages().catch(() => [DEFAULT_ENGLISH_LANGUAGE]); return { totalCommands: 0, publishedCommands: 0, draftCommands: 0, publishedGuides: 0, videoTutorials: 0, interactiveTutorials: 0, availableLanguages: l.filter((x) => x.enabled).length || 1, recentActivities: [] }; }
     const cols = getHelpCollections();
 
     const [

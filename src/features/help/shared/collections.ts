@@ -30,8 +30,14 @@ export function setHelpDbForTests(db: Db | null): void {
     customDbOverride = db;
 }
 
+export class HelpStorageUnavailableError extends Error {
+    public readonly code = "HELP_DB_UNAVAILABLE";
+    constructor(message = "Help Center database is currently unavailable.") { super(message); this.name = "HelpStorageUnavailableError"; }
+}
+export function isHelpDbAvailable(): boolean { return Boolean(customDbOverride) || MongoStore.isPrimaryConnected(); }
 function resolveDb(): Db {
     if (customDbOverride) return customDbOverride;
+    if (!MongoStore.isPrimaryConnected()) throw new HelpStorageUnavailableError();
     return MongoStore.collections.vault.db;
 }
 

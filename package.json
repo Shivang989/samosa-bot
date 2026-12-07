@@ -5,7 +5,7 @@
   "main": "dist/index.js",
   "scripts": {
     "typecheck": "tsc --noEmit",
-    "build": "rm -rf dist && tsc",
+    "build": "rm -rf dist && tsc && mkdir -p dist/data/postgres/migrations && cp src/data/postgres/migrations/*.sql dist/data/postgres/migrations/",
     "test": "rm -rf .test-dist && tsc -p tsconfig.test.json && node --test .test-dist/tests/unit/*.test.js",
     "start": "node --expose-gc dist/index.js",
     "smoke": "node dist/cli/smoke-test.js",

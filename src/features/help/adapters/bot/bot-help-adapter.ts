@@ -6,6 +6,8 @@ import { BotMessageContext } from "../../../../telegram/types";
 import { editMenuMessage } from "../../../menus/screens";
 import { MediaService } from "../../media/media-service";
 import { SearchService } from "../../search/search-service";
+import { decodeSafeCallback, encodeSafeCallback } from "../../shared/callback-codec";
+import { HelpStorageUnavailableError } from "../../shared/collections";
 import { HelpCenterEngine } from "../../shared/help-engine";
 import { TranslationService } from "../../translations/translation-service";
 
@@ -109,7 +111,7 @@ export async function buildBotAllCommandsScreen(params: {
     const buttons: ReturnType<typeof Button.inline>[][] = res.items.map((item) => [
         Button.inline(
             `📘 ${item.commandName} (${item.syntax})`,
-            Buffer.from(`helpcenter:cmd:${item.commandKey}`)
+            Buffer.from(encodeSafeCallback("helpcenter:cmd:", [item.commandKey]))
         )
     ]);
 
@@ -197,12 +199,12 @@ export async function buildBotCommandDetailScreen(params: {
     const actionRow: ReturnType<typeof Button.inline>[] = [];
     if (detail.relatedGuideId) {
         actionRow.push(
-            Button.inline("📖 Detailed Guide", Buffer.from(`helpcenter:guide:${detail.relatedGuideId}`))
+            Button.inline("📖 Detailed Guide", Buffer.from(encodeSafeCallback("helpcenter:guide:", [detail.relatedGuideId])))
         );
     }
     if (detail.relatedTutorialId) {
         actionRow.push(
-            Button.inline("🎓 Start Tutorial", Buffer.from(`helptut:start:${detail.relatedTutorialId}`))
+            Button.inline("🎓 Start Tutorial", Buffer.from(encodeSafeCallback("helptut:start:", [detail.relatedTutorialId])))
         );
     }
     if (actionRow.length > 0) {
@@ -267,10 +269,10 @@ export async function handleBotHelpSearchInput(ctx: BotMessageContext): Promise<
 
     const buttons: ReturnType<typeof Button.inline>[][] = [
         ...results.commands.map((c) => [
-            Button.inline(`📘 ${c.commandName} (${c.syntax})`, Buffer.from(`helpcenter:cmd:${c.commandKey}`))
+            Button.inline(`📘 ${c.commandName} (${c.syntax})`, Buffer.from(encodeSafeCallback("helpcenter:cmd:", [c.commandKey])))
         ]),
         ...results.guides.map((g) => [
-            Button.inline(`📖 ${g.title}`, Buffer.from(`helpcenter:guide:${g.guideId}`))
+            Button.inline(`📖 ${g.title}`, Buffer.from(encodeSafeCallback("helpcenter:guide:", [g.guideId])))
         ]),
         [
             Button.inline("🔎 Search Again", Buffer.from("helpcenter:search")),
@@ -296,6 +298,7 @@ export function registerBotHelpCenterHandlers(): void {
     });
 
     BotEvents.registerDmCommand("help", async (ctx, argText) => {
+        try {
         const sender =
             typeof ctx.message?.getSender === "function"
                 ? await ctx.message.getSender().catch(() => null)
@@ -319,13 +322,19 @@ export function registerBotHelpCenterHandlers(): void {
             userId: ctx.senderId,
             detectedTelegramLang: detectedLang
         });
-        await ctx.bot.sendMessage(ctx.replyTarget, {
-            message: landing.text,
-            buttons: landing.buttons
-        });
+        await ctx.bot.sendMessage(ctx.replyTarget, { message: landing.text, buttons: landing.buttons });
+        } catch (err: unknown) {
+            if (err instanceof HelpStorageUnavailableError) {
+                await ctx.bot.sendMessage(ctx.replyTarget, { message: "⚠️ **Help Center Temporarily Unavailable**\nThe documentation database is currently offline. Please try again in a moment." });
+                return;
+            }
+            throw err;
+        }
     });
 
     ButtonRouter.registerPrefix("helpcenter:", async (ctx) => {
+        // helpcenter_db_unavailable_guard
+        try {
         const sender =
             typeof ctx.event?.getSender === "function"
                 ? await ctx.event.getSender().catch(() => null)
@@ -361,9 +370,9 @@ export function registerBotHelpCenterHandlers(): void {
         }
 
         if (ctx.data.startsWith("helpcenter:catcmds:")) {
-            const parts = ctx.data.split(":");
-            const categoryId = parts[2];
-            const page = Number(parts[3] || "0") || 0;
+            const parts = decodeSafeCallback("helpcenter:catcmds:", ctx.data) || [];
+            const categoryId = parts[0] || "";
+            const page = Number(parts[1] || "0") || 0;
             const view = await buildBotAllCommandsScreen({
                 userId: ctx.userId,
                 page,
@@ -395,7 +404,7 @@ export function registerBotHelpCenterHandlers(): void {
             const buttons = categories.map((c) => [
                 Button.inline(
                     `${c.icon} ${c.name} (${c.commandCount})`,
-                    Buffer.from(`helpcenter:catcmds:${c.categoryId}:0`)
+                    Buffer.from(encodeSafeCallback("helpcenter:catcmds:", [c.categoryId, 0]))
                 )
             ]);
             buttons.push([Button.inline("🏠 Help Home", Buffer.from("helpcenter:home"))]);
@@ -405,14 +414,16 @@ export function registerBotHelpCenterHandlers(): void {
         }
 
         if (ctx.data.startsWith("helpcenter:cmd:")) {
-            const commandKey = ctx.data.slice("helpcenter:cmd:".length);
+            const _cmdP = decodeSafeCallback("helpcenter:cmd:", ctx.data);
+            const commandKey = _cmdP ? _cmdP.join(":") : ctx.data.slice("helpcenter:cmd:".length);
             const view = await buildBotCommandDetailScreen({ userId: ctx.userId, commandKey });
             await editMenuMessage(ctx.event, ctx.bot, view.text, view.buttons);
             return;
         }
 
         if (ctx.data.startsWith("helpcenter:guide:")) {
-            const guideId = ctx.data.slice("helpcenter:guide:".length);
+            const _gP = decodeSafeCallback("helpcenter:guide:", ctx.data);
+            const guideId = _gP ? _gP.join(":") : ctx.data.slice("helpcenter:guide:".length);
             const lang = await TranslationService.getOrDetectUserLanguage(ctx.userId, detectedLang);
             const guide = await HelpCenterEngine.getGuideDetails({
                 platform: "bot",
@@ -448,7 +459,7 @@ export function registerBotHelpCenterHandlers(): void {
                 buttons.push([
                     Button.inline(
                         "🎓 Launch Interactive Tutorial",
-                        Buffer.from(`helptut:start:${guide.tutorialIds[0]}`)
+                        Buffer.from(encodeSafeCallback("helptut:start:", [guide.tutorialIds[0]]))
                     )
                 ]);
             }
@@ -456,7 +467,7 @@ export function registerBotHelpCenterHandlers(): void {
                 buttons.push([
                     Button.inline(
                         `📘 Back to Command`,
-                        Buffer.from(`helpcenter:cmd:${guide.relatedCommandKey}`)
+                        Buffer.from(encodeSafeCallback("helpcenter:cmd:", [guide.relatedCommandKey]))
                     )
                 ]);
             }
@@ -491,7 +502,7 @@ export function registerBotHelpCenterHandlers(): void {
             const buttons = list.map((t) => [
                 Button.inline(
                     `${videoOnly ? "🎥" : "🎓"} ${t.title}`,
-                    Buffer.from(`helptut:start:${t.tutorialId}`)
+                    Buffer.from(encodeSafeCallback("helptut:start:", [t.tutorialId]))
                 )
             ]);
             buttons.push([Button.inline("🏠 Help Home", Buffer.from("helpcenter:home"))]);
@@ -552,6 +563,18 @@ export function registerBotHelpCenterHandlers(): void {
             await TranslationService.setUserManualLanguage(ctx.userId, code);
             const landing = await buildBotHelpLandingScreen({ userId: ctx.userId });
             await editMenuMessage(ctx.event, ctx.bot, landing.text, landing.buttons);
+        }
+        } catch (err: unknown) {
+            if (err instanceof HelpStorageUnavailableError) {
+                await editMenuMessage(
+                    ctx.event,
+                    ctx.bot,
+                    "⚠️ **Help Center Temporarily Unavailable**\nThe documentation database is currently offline. Please try again in a moment.",
+                    [[Button.inline("🔙 Back to Dashboard", Buffer.from("menu_home"))]]
+                );
+                return;
+            }
+            throw err;
         }
     });
 }

@@ -116,7 +116,9 @@ class BotEventDispatcher {
                 replyTarget
             };
 
-            const slashMatch = rawText.match(/^\/([a-zA-Z0-9_]+)(?:@\w+)?(?:\s+(.*))?$/s);
+            const slashMatch =
+                rawText.match(/^\/([a-zA-Z0-9_]+)(?:@\w+)?(?:\s+(.*))?$/s) ||
+                rawText.match(/^[.#](help)(?:@\w+)?(?:\s+(.*))?$/is);
 
             if (isChannelChat) {
                 if (slashMatch) {

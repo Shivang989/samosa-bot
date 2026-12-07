@@ -3,6 +3,8 @@ import { Button } from "telegram/tl/custom/button";
 import { ButtonRouter } from "../../telegram/router/buttons";
 import { BotEvents } from "../../telegram/bot/events";
 import { UserAccounts } from "../../telegram/user/accounts";
+import { buildBotHelpLandingScreen } from "../help/adapters/bot/bot-help-adapter";
+import { HelpStorageUnavailableError } from "../help/shared/collections";
 
 export interface DashboardParams {
     userId: string;
@@ -189,14 +191,19 @@ export function buildMoreMenu(botUsername: string): ScreenOutput {
 }
 
 export function registerMenuHandlers(): void {
-    BotEvents.registerDmCommand("help", async (ctx) => {
-        const { text, buttons } = buildHelpMenu();
-        await ctx.bot.sendMessage(ctx.replyTarget, { message: text, buttons });
-    });
-
     ButtonRouter.registerExact("menu_help", async (ctx) => {
-        const { text, buttons } = buildHelpMenu();
-        await editMenuMessage(ctx.event, ctx.bot, text, buttons);
+        try {
+            const s = typeof ctx.event?.getSender === "function" ? await ctx.event.getSender().catch(() => null) : null;
+            const detectedTelegramLang = typeof s?.langCode === "string" ? s.langCode : typeof s?.lang_code === "string" ? s.lang_code : undefined;
+            const { text, buttons } = await buildBotHelpLandingScreen({ userId: ctx.userId, detectedTelegramLang });
+            await editMenuMessage(ctx.event, ctx.bot, text, buttons);
+        } catch (err: unknown) {
+            if (err instanceof HelpStorageUnavailableError) {
+                await editMenuMessage(ctx.event, ctx.bot, "⚠️ **Help Center Temporarily Unavailable**\nThe documentation database is currently offline. Please try again in a moment.", [[Button.inline("🔙 Back to Dashboard", Buffer.from("menu_home"))]]);
+                return;
+            }
+            throw err;
+        }
     });
 
     ButtonRouter.registerExact("menu_invite", async (ctx) => {

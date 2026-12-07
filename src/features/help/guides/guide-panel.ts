@@ -3,6 +3,7 @@ import { BotEvents } from "../../../telegram/bot/events";
 import { ButtonRouter } from "../../../telegram/router/buttons";
 import { BotMessageContext } from "../../../telegram/types";
 import { editMenuMessage } from "../../menus/screens";
+import { canAccessDocumentationManager } from "../permissions/help-permissions";
 import { HelpPermissions } from "../permissions/help-permissions";
 import { GuideBlockType, HelpPlatform } from "../shared/types";
 import {
@@ -288,6 +289,7 @@ export function registerGuideEditorHandlers(): void {
     BotEvents.registerInterceptor(handleGuideInput);
 
     ButtonRouter.registerPrefix("guidemgr:", async (ctx) => {
+        if (!(await canAccessDocumentationManager(ctx.userId))) { if (typeof ctx.event?.answer === "function") await ctx.event.answer({ message: "⛔ Documentation access required.", alert: true }).catch(() => {}); return; }
         if (ctx.data === "guidemgr:home") {
             guideFlows.delete(ctx.userId);
             const view = await buildGuideEditorHomeView();

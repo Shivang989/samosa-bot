@@ -149,3 +149,8 @@ export class HelpPermissionsService {
 }
 
 export const HelpPermissions = new HelpPermissionsService();
+
+export async function canAccessDocumentationManager(userId: string): Promise<boolean> {
+    if (isRootOwner(userId)) return true;
+    return HelpPermissions.hasAnyDocAdminPermission(userId);
+}

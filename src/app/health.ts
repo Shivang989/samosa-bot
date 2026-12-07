@@ -18,14 +18,8 @@ export async function buildHealthSnapshot(): Promise<SystemHealthSnapshot> {
         (dep) => dep.required && (dep.state === "UNAVAILABLE" || dep.state === "DEGRADED")
     );
 
-    return {
-        service: "samosa",
-        alive: true,
-        ready: !criticalFailed,
-        uptimeSeconds: Math.floor(process.uptime()),
-        timestamp: new Date().toISOString(),
-        dependencies
-    };
+    const enriched = dependencies.map((d) => ({ ...d, healthy: d.state === "HEALTHY" || d.state === "UNCONFIGURED", ok: d.state === "HEALTHY" || d.state === "UNCONFIGURED" }));
+    return { service: "samosa", alive: true, ok: !criticalFailed, status: !criticalFailed ? "ok" : "degraded", ready: !criticalFailed, uptimeSeconds: Math.floor(process.uptime()), timestamp: new Date().toISOString(), dependencies: enriched } as SystemHealthSnapshot;
 }
 
 export async function startHealthServer(port: number): Promise<http.Server> {
@@ -43,7 +37,7 @@ export async function startHealthServer(port: number): Promise<http.Server> {
                 const pathname = new URL(req.url || "/", "http://localhost").pathname;
                 if (pathname === "/live") {
                     res.writeHead(200, { "Content-Type": "application/json" });
-                    res.end(JSON.stringify({ service: "samosa", alive: true }));
+                    res.end(JSON.stringify({ service: "samosa", alive: true, ok: true, status: "ok" }));
                     return;
                 }
 

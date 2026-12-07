@@ -126,6 +126,7 @@ class MongoManager {
         ]);
     }
 
+    public isPrimaryConnected(): boolean { return this.primaryCollections !== null; }
     public get collections(): MongoCollections {
         if (!this.primaryCollections) {
             throw new Error("MONGO_NOT_CONNECTED: Primary MongoDB collections accessed before connectPrimary().");

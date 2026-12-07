@@ -3,7 +3,7 @@ import { PostgresStore } from "../../../data/postgres/client";
 import { HelpAudit } from "../audit/help-audit";
 import { HelpCache } from "../cache/help-cache";
 import { HelpPermissions } from "../permissions/help-permissions";
-import { getHelpCollections } from "../shared/collections";
+import { getHelpCollections, isHelpDbAvailable } from "../shared/collections";
 import { getConfiguredLanguages } from "../shared/stats";
 import {
     HelpTranslationDoc,
@@ -276,6 +276,7 @@ export class TranslationManagerService {
             return this.resolveBestSupportedLanguage(detectedTelegramLang);
         }
 
+        if (!isHelpDbAvailable()) return this.resolveBestSupportedLanguage(detectedTelegramLang);
         const prefsCol = getHelpCollections().userPrefs;
         const existing = await prefsCol.findOne({ userId: cleanUserId }).catch(() => null);
 
@@ -320,7 +321,7 @@ export class TranslationManagerService {
         const enabled = await this.listLanguages({ enabledOnly: true });
         const chosen = enabled.some((l) => l.code === cleanLang) ? cleanLang : "en";
 
-        if (cleanUserId) {
+        if (cleanUserId && isHelpDbAvailable()) {
             await getHelpCollections()
                 .userPrefs.updateOne(
                     { userId: cleanUserId },
@@ -436,8 +437,7 @@ export class TranslationManagerService {
         languageCode: string
     ): Promise<HelpTranslationDoc | null> {
         const cleanLang = normalizeLanguageCode(languageCode);
-        if (!cleanLang || cleanLang === "en") return null;
-
+        if (!cleanLang || cleanLang === "en" || !isHelpDbAvailable()) return null;
         return getHelpCollections().translations.findOne({
             entityType,
             entityId: String(entityId || "").trim(),
