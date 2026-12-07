@@ -1,3 +1,14 @@
+---
+title: Samosa Bot
+emoji: 🥟
+colorFrom: yellow
+colorTo: red
+sdk: gradio
+sdk_version: 5.23.3
+app_file: app.py
+pinned: false
+---
+
 # Samosa Bot — Multi-User Telegram Runtime & Unified Help Center
 
 Modular TypeScript/Node.js Telegram Bot & Userbot platform with AES-256-GCM encryption, English (`en`) + Hindi (`hi`) Help Center, live health/smoke diagnostics, and background supervision for Termux/Android and Linux.
