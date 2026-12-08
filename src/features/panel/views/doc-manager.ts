@@ -1,279 +1,432 @@
 import { Button } from "telegram/tl/custom/button";
-import { HelpAudit } from "../../help/audit/help-audit";
-import { HelpPermissions, isRootOwner } from "../../help/permissions/help-permissions";
-import { fetchDocumentationDashboardStats } from "../../help/shared/stats";
-import { HelpPermission } from "../../help/shared/types";
-import { formatLastConnectTimestamp } from "../../login/session-timestamp";
+import { ENV } from "../../../config/env";
 import { BotEvents } from "../../../telegram/bot/events";
 import { ButtonRouter } from "../../../telegram/router/buttons";
+import { BotMessageContext } from "../../../telegram/types";
+import { HelpDocRepo } from "../../help/help.doc-repo";
+import { FaqRepo } from "../../help/help.faq-repo";
+import { HelpFlowStore } from "../../help/help.flow-store";
+import { buildMatrixButtons, escapeTgText } from "../../help/help.matrix";
+import { extractVideoFromMessage } from "../../help/help.media";
+import { HelpSection } from "../../help/help.types";
 import { editMenuMessage } from "../../menus/screens";
-import { buildCommandManagerMenuView } from "../../help/commands/command-panel";
-import { buildCategoryManagerHomeView } from "../../help/categories/category-panel";
-import { buildGuideEditorHomeView } from "../../help/guides/guide-panel";
-import { buildMediaLibraryHomeView } from "../../help/media/media-panel";
-import { buildLanguageManagerHomeView } from "../../help/translations/translation-panel";
-import { buildSearchDiscoveryPanelView } from "../../help/search/search-panel";
-import { buildTutorialManagerHomeView } from "../../help/tutorials/tutorial-panel";
-import { seedDefaultDocumentation } from "../../help/seeder/default-docs-seeder";
-import { seedHindiTranslations } from "../../help/seeder/hindi-docs-seeder";
-import { buildPlatformVisibilityHomeView, buildPublishingAndPermissionsHomeView, buildRevisionHistoryHomeView } from "../../help/publishing/publishing-panel";
 
-const AUDIT_PAGE_SIZE = 6;
-
-const SECTION_PERMISSION_MAP: Record<string, HelpPermission | null> = {
-    cmd: "help.command.edit",
-    cat: "help.category.manage",
-    guide: "help.guide.edit",
-    media: "help.media.manage",
-    lang: "help.translation.edit",
-    tut: "help.tutorial.manage",
-    search: null,
-    vis: "help.publish",
-    rev: "help.revision.restore",
-    pubperm: "help.publish"
-};
-
-export async function canAccessDocumentationManager(userId: string): Promise<boolean> {
-    if (isRootOwner(userId)) return true;
-    return HelpPermissions.hasAnyDocAdminPermission(userId);
+function isOwner(userId: string): boolean {
+    return Boolean(userId && ENV.OWNER_IDS.includes(String(userId)));
 }
 
-export async function buildDocManagerDashboardView(): Promise<{
+export function buildDocManagerMenuView(): {
     text: string;
     buttons: ReturnType<typeof Button.inline>[][];
-}> {
-    const stats = await fetchDocumentationDashboardStats();
-
-    const activityLines: string[] = [];
-    if (stats.recentActivities.length === 0) {
-        activityLines.push("• _No documentation activity recorded yet._");
-    } else {
-        for (const item of stats.recentActivities) {
-            const ts = formatLastConnectTimestamp(new Date(item.createdAt));
-            activityLines.push(
-                `• **${item.action}** (\`${item.entityId}\`) — by ${item.actorName} (\`${item.actorId}\`) · ${ts}`
-            );
-        }
-    }
-
+} {
     const text = [
-        `📚 **Samosa Documentation Manager**`,
+        `📚 **Documentation Manager**`,
         `━━━━━━━━━━━━━━━━━━━━━━━━━━━━━`,
-        `📊 **Live Documentation Metrics:**`,
-        `• **Total Commands:** \`${stats.totalCommands}\``,
-        `• **Published Commands:** \`${stats.publishedCommands}\``,
-        `• **Draft Commands:** \`${stats.draftCommands}\``,
-        `• **Published Guides:** \`${stats.publishedGuides}\``,
-        `• **Video Tutorials:** \`${stats.videoTutorials}\``,
-        `• **Interactive Tutorials:** \`${stats.interactiveTutorials}\``,
-        `• **Available Languages:** \`${stats.availableLanguages}\``,
-        ``,
-        `🕒 **Recent Documentation Activity:**`,
-        ...activityLines,
-        ``,
-        `⚡ **Quick Actions & Management:**`
+        `Select a documentation section:`
     ].join("\n");
 
     const buttons = [
         [
-            Button.inline("➕ Add Command", Buffer.from("docmgr:cmd:add")),
-            Button.inline("📝 Create Guide", Buffer.from("docmgr:guide:add"))
+            Button.inline("🤖 Bot", Buffer.from("docmgr:bot")),
+            Button.inline("⚡ Userbot", Buffer.from("docmgr:userbot"))
         ],
-        [
-            Button.inline("🎓 Add Tutorial", Buffer.from("docmgr:tut:add")),
-            Button.inline("🖼️ Upload Media", Buffer.from("docmgr:media:add"))
-        ],
-        [
-            Button.inline("🌐 Manage Translations", Buffer.from("docmgr:lang:home")),
-            Button.inline("🚀 Publish Changes", Buffer.from("docmgr:publish:home"))
-        ],
-        [Button.inline("🌱 Seed Built-in Docs", Buffer.from("docmgr:seed:run"))],
-        [Button.inline("🗂️ All 11 Management Sections", Buffer.from("docmgr:menu"))],
-        [Button.inline("⬅️ Back to Owner Panel", Buffer.from("panel:home"))]
+        [Button.inline("❓ FAQs", Buffer.from("docmgr:faqs"))],
+        [Button.inline("🔙 Back", Buffer.from("panel:home"))]
     ];
 
     return { text, buttons };
 }
 
-export function buildDocManagerMainMenuView(): {
+export function buildSectionActionMenuView(section: HelpSection): {
     text: string;
     buttons: ReturnType<typeof Button.inline>[][];
 } {
+    const label = section === "bot" ? "Bot" : "Userbot";
     const text = [
-        `🗂️ **Documentation Manager — Main Menu**`,
+        `${section === "bot" ? "🤖" : "⚡"} **${label} Documentation Management**`,
         `━━━━━━━━━━━━━━━━━━━━━━━━━━━━━`,
-        `Select an independent documentation module below:`
+        `Choose an action:`
     ].join("\n");
 
     const buttons = [
         [
-            Button.inline("1️⃣ Command Manager", Buffer.from("docmgr:sec:cmd")),
-            Button.inline("2️⃣ Category Manager", Buffer.from("docmgr:sec:cat"))
+            Button.inline("➕ Add", Buffer.from(`docmgr:${section}:add`)),
+            Button.inline("✏️ Edit", Buffer.from(`docmgr:${section}:edit:0`))
         ],
         [
-            Button.inline("3️⃣ Guide Editor", Buffer.from("docmgr:sec:guide")),
-            Button.inline("4️⃣ Media Library", Buffer.from("docmgr:sec:media"))
-        ],
-        [
-            Button.inline("5️⃣ Language Manager", Buffer.from("docmgr:sec:lang")),
-            Button.inline("6️⃣ Interactive Tutorials", Buffer.from("docmgr:sec:tut"))
-        ],
-        [
-            Button.inline("7️⃣ Search & Discovery", Buffer.from("docmgr:sec:search")),
-            Button.inline("8️⃣ Platform Visibility", Buffer.from("docmgr:sec:vis"))
-        ],
-        [
-            Button.inline("9️⃣ Revision History", Buffer.from("docmgr:sec:rev")),
-            Button.inline("🔟 Publishing & Permissions", Buffer.from("docmgr:sec:pubperm"))
-        ],
-        [Button.inline("1️⃣1️⃣ Activity Log", Buffer.from("docmgr:audit:home:0"))],
-        [
-            Button.inline("⬅️ Back", Buffer.from("docmgr:home")),
-            Button.inline("❌ Cancel", Buffer.from("panel:close"))
+            Button.inline("🗑 Delete", Buffer.from(`docmgr:${section}:delete`)),
+            Button.inline("🔙 Back", Buffer.from("docmgr:home"))
         ]
     ];
 
     return { text, buttons };
 }
 
-export async function buildAuditLogView(page: number): Promise<{
+export async function buildOwnerEditMatrixView(
+    section: HelpSection,
+    page: number
+): Promise<{
     text: string;
     buttons: ReturnType<typeof Button.inline>[][];
 }> {
-    const safePage = Math.max(0, Math.floor(page));
-    const offset = safePage * AUDIT_PAGE_SIZE;
-    const entries = await HelpAudit.listRecent(AUDIT_PAGE_SIZE + 1, offset);
-    const hasNext = entries.length > AUDIT_PAGE_SIZE;
-    const visible = entries.slice(0, AUDIT_PAGE_SIZE);
+    const label = section === "bot" ? "Bot" : "Userbot";
+    const matrix = await HelpDocRepo.getMatrixPage(section, page, true);
+    const buttons = buildMatrixButtons({
+        section,
+        page: matrix.page,
+        totalPages: matrix.totalPages,
+        slots: matrix.slots,
+        itemPrefix: `docmgr:${section}:item`,
+        pagePrefix: `docmgr:${section}:edit`,
+        backCallback: `docmgr:${section}`
+    });
 
+    return {
+        text: `✏️ **Edit ${label} Documentation (Page ${matrix.page + 1}/${matrix.totalPages})**\nSelect a populated button:`,
+        buttons
+    };
+}
+
+export async function buildOwnerDocItemView(
+    section: HelpSection,
+    docId: string,
+    page: number
+): Promise<{
+    text: string;
+    buttons: ReturnType<typeof Button.inline>[][];
+}> {
+    const doc = await HelpDocRepo.getById(docId);
+    if (!doc || doc.section !== section) {
+        return {
+            text: "⚠️ Documentation entry not found.",
+            buttons: [[Button.inline("🔙 Back", Buffer.from(`docmgr:${section}:edit:${page}`))]]
+        };
+    }
+
+    const currentExplanation = doc.explanation ? escapeTgText(doc.explanation) : "No Explanation";
+    const videoLine = doc.video ? "✅ Attached" : "⚪ None";
+
+    const text = [
+        `📘 **${escapeTgText(doc.displayName)}**`,
+        `━━━━━━━━━━━━━━━━━━━━━━━━━━━━━`,
+        `• **Slot:** Page ${doc.page + 1}, Slot ${doc.slot + 1}`,
+        `• **Video:** ${videoLine}`,
+        `• **Current Explanation:**`,
+        currentExplanation
+    ].join("\n");
+
+    const buttons = [
+        [
+            Button.inline("📝 New Explanation", Buffer.from(`docmgr:${section}:exp:${doc.docId}:${page}`)),
+            Button.inline("🎥 Video", Buffer.from(`docmgr:${section}:vid:${doc.docId}:${page}`))
+        ],
+        [Button.inline("🔙 Back", Buffer.from(`docmgr:${section}:edit:${page}`))]
+    ];
+
+    return { text, buttons };
+}
+
+export function buildFaqManagementMenuView(): {
+    text: string;
+    buttons: ReturnType<typeof Button.inline>[][];
+} {
+    const text = [
+        `❓ **FAQ Management**`,
+        `━━━━━━━━━━━━━━━━━━━━━━━━━━━━━`,
+        `Select an action:`
+    ].join("\n");
+
+    const buttons = [
+        [
+            Button.inline("🕒 Not Answered", Buffer.from("docmgr:faqs:unanswered:0")),
+            Button.inline("✏️ Edit Answers", Buffer.from("docmgr:faqs:editlist:0"))
+        ],
+        [
+            Button.inline("🗑 Delete Questions", Buffer.from("docmgr:faqs:delete")),
+            Button.inline("🚫 Block User", Buffer.from("docmgr:faqs:block"))
+        ],
+        [Button.inline("🔙 Back", Buffer.from("docmgr:home"))]
+    ];
+
+    return { text, buttons };
+}
+
+export async function buildOwnerUnansweredFaqView(page: number): Promise<{
+    text: string;
+    buttons: ReturnType<typeof Button.inline>[][];
+}> {
+    const res = await FaqRepo.listUnansweredPage(page);
     const lines: string[] = [
-        `📜 **Documentation Activity Log (Page ${safePage + 1})**`,
+        `🕒 **Not Answered Questions (Page ${res.page + 1}/${res.totalPages})**`,
         `━━━━━━━━━━━━━━━━━━━━━━━━━━━━━`
     ];
 
-    if (visible.length === 0) {
-        lines.push("_No documentation activity entries found on this page._");
+    if (res.items.length === 0) {
+        lines.push("_All submitted questions have been answered._");
     } else {
-        for (const item of visible) {
-            const ts = formatLastConnectTimestamp(new Date(item.createdAt));
-            lines.push(
-                `• **${item.action}** [${item.entityType}:\`${item.entityId}\`]\n  _${item.summary}_ — ${item.actorName} (\`${item.actorId}\`) · ${ts}`
-            );
+        for (const item of res.items) {
+            lines.push(`Q${item.number}. ${escapeTgText(item.record.questionText)}\nA. Not Answered`, ``);
         }
     }
 
-    const navRow: ReturnType<typeof Button.inline>[] = [];
-    if (safePage > 0) {
-        navRow.push(Button.inline("⬅️ Prev", Buffer.from(`docmgr:audit:home:${safePage - 1}`)));
-    }
-    if (hasNext) {
-        navRow.push(Button.inline("Next ➡️", Buffer.from(`docmgr:audit:home:${safePage + 1}`)));
-    }
+    const prevData = res.page > 0 ? `docmgr:faqs:unanswered:${res.page - 1}` : "help:noop";
+    const nextData = res.page + 1 < res.totalPages ? `docmgr:faqs:unanswered:${res.page + 1}` : "help:noop";
 
-    const buttons: ReturnType<typeof Button.inline>[][] = [];
-    if (navRow.length > 0) {
-        buttons.push(navRow);
-    }
-    buttons.push([
-        Button.inline("⬅️ Back to Menu", Buffer.from("docmgr:menu")),
-        Button.inline("❌ Cancel", Buffer.from("panel:close"))
-    ]);
-
-    return { text: lines.join("\n"), buttons };
+    return {
+        text: lines.join("\n").trim(),
+        buttons: [
+            [
+                Button.inline("⬅️ Previous", Buffer.from(prevData)),
+                Button.inline("Next ➡️", Buffer.from(nextData))
+            ],
+            [Button.inline("✍️ Answer", Buffer.from("docmgr:faqs:answer:start"))],
+            [Button.inline("🔙 Back", Buffer.from("docmgr:faqs"))]
+        ]
+    };
 }
 
-async function buildPublishingAndPermissionsView(userId: string): Promise<{
+export async function buildOwnerEditFaqListView(page: number): Promise<{
     text: string;
     buttons: ReturnType<typeof Button.inline>[][];
 }> {
-    const admins = await HelpPermissions.listAuthorizedAdmins();
-    const userPerms = await HelpPermissions.getUserPermissions(userId);
+    const res = await FaqRepo.listPage(page);
+    const lines: string[] = [
+        `✏️ **Edit FAQ Answers (Page ${res.page + 1}/${res.totalPages})**`,
+        `━━━━━━━━━━━━━━━━━━━━━━━━━━━━━`
+    ];
 
-    const adminLines = admins.map(
-        (a) =>
-            `• \`${a.userId}\`${isRootOwner(a.userId) ? " **(Root Owner)**" : ""}: \`${a.permissions.length}\` permissions`
-    );
+    if (res.items.length === 0) {
+        lines.push("_No questions in database._");
+    } else {
+        for (const item of res.items) {
+            const ans = item.record.answerText ? escapeTgText(item.record.answerText) : "Not Answered";
+            lines.push(`Q${item.number}. ${escapeTgText(item.record.questionText)}\nA. ${ans}`, ``);
+        }
+    }
 
-    const text = [
-        `🔐 **Publishing & Admin Permissions**`,
-        `━━━━━━━━━━━━━━━━━━━━━━━━━━━━━`,
-        `• **Your Active Permissions:** \`${userPerms.length}\``,
-        `• **Can Publish:** ${userPerms.includes("help.publish") ? "✅ Yes" : "❌ No"}`,
-        `• **Can Manage Admins:** ${userPerms.includes("help.permission.manage") ? "✅ Yes" : "❌ No"}`,
-        ``,
-        `👥 **Authorized Documentation Operators:**`,
-        ...adminLines
-    ].join("\n");
+    const prevData = res.page > 0 ? `docmgr:faqs:editlist:${res.page - 1}` : "help:noop";
+    const nextData = res.page + 1 < res.totalPages ? `docmgr:faqs:editlist:${res.page + 1}` : "help:noop";
 
     return {
-        text,
+        text: lines.join("\n").trim(),
         buttons: [
             [
-                Button.inline("⬅️ Back to Menu", Buffer.from("docmgr:menu")),
-                Button.inline("❌ Cancel", Buffer.from("panel:close"))
-            ]
+                Button.inline("⬅️ Previous", Buffer.from(prevData)),
+                Button.inline("Next ➡️", Buffer.from(nextData))
+            ],
+            [Button.inline("✏️ Edit", Buffer.from("docmgr:faqs:edit:start"))],
+            [Button.inline("🔙 Back", Buffer.from("docmgr:faqs"))]
         ]
     };
 }
 
-function buildSectionShellView(sectionKey: string): {
-    text: string;
-    buttons: ReturnType<typeof Button.inline>[][];
-} {
-    const titles: Record<string, string> = {
-        cmd: "1️⃣ Command Manager",
-        cat: "2️⃣ Category Manager",
-        guide: "3️⃣ Guide Editor",
-        media: "4️⃣ Media Library",
-        lang: "5️⃣ Language Manager",
-        tut: "6️⃣ Interactive Tutorials",
-        search: "7️⃣ Search & Discovery",
-        vis: "8️⃣ Platform Visibility",
-        rev: "9️⃣ Revision History"
-    };
+function parseQuestionNumber(raw: string): number {
+    const cleaned = String(raw || "").trim().replace(/^q/i, "");
+    const num = Number(cleaned);
+    return Number.isInteger(num) && num >= 1 ? num : 0;
+}
 
-    const title = titles[sectionKey] || "Documentation Module";
-    const text = [
-        `**${title}**`,
-        `━━━━━━━━━━━━━━━━━━━━━━━━━━━━━`,
-        `Module access verified. Select an action or return to the Documentation Manager menu.`
-    ].join("\n");
+export async function handleOwnerDocManagerInput(ctx: BotMessageContext): Promise<boolean> {
+    if (!ctx.isPrivateChat) return false;
+    if (!isOwner(ctx.senderId)) return false;
 
-    return {
-        text,
-        buttons: [
-            [
-                Button.inline("⬅️ Back to Menu", Buffer.from("docmgr:menu")),
-                Button.inline("❌ Cancel", Buffer.from("panel:close"))
-            ]
-        ]
-    };
+    const flow = await HelpFlowStore.get(ctx.senderId);
+    if (!flow || !flow.kind.startsWith("OWNER_")) return false;
+
+    const raw = ctx.rawText.trim();
+    if (raw.toLowerCase() === "/cancel") {
+        await HelpFlowStore.clear(ctx.senderId);
+        const menu = buildDocManagerMenuView();
+        await ctx.bot.sendMessage(ctx.replyTarget, { message: menu.text, buttons: menu.buttons });
+        return true;
+    }
+
+    try {
+        if (flow.kind === "OWNER_DOC_ADD" && flow.section) {
+            await HelpFlowStore.clear(ctx.senderId);
+            const created = await HelpDocRepo.addButton(flow.section, raw);
+            const view = buildSectionActionMenuView(flow.section);
+            await ctx.bot.sendMessage(ctx.replyTarget, {
+                message: `✅ Added **${escapeTgText(created.displayName)}** (Page ${created.page + 1}, Slot ${created.slot + 1}).\n\n${view.text}`,
+                buttons: view.buttons
+            });
+            return true;
+        }
+
+        if (flow.kind === "OWNER_DOC_EXP" && flow.section && flow.docId) {
+            const page = flow.page ?? 0;
+            await HelpFlowStore.clear(ctx.senderId);
+            await HelpDocRepo.updateExplanation(flow.docId, raw);
+            const itemView = await buildOwnerDocItemView(flow.section, flow.docId, page);
+            await ctx.bot.sendMessage(ctx.replyTarget, {
+                message: `✅ Explanation updated.\n\n${itemView.text}`,
+                buttons: itemView.buttons
+            });
+            return true;
+        }
+
+        if (flow.kind === "OWNER_DOC_VID" && flow.section && flow.docId) {
+            const page = flow.page ?? 0;
+            const chatId = String(ctx.senderId);
+            const video = extractVideoFromMessage(ctx.message, chatId);
+            if (!video) {
+                await ctx.bot.sendMessage(ctx.replyTarget, {
+                    message: "⚠️ Please send a valid video file.",
+                    buttons: [[Button.inline("❌ Cancel", Buffer.from(`docmgr:${flow.section}:item:${flow.docId}:${page}`))]]
+                });
+                return true;
+            }
+            await HelpFlowStore.clear(ctx.senderId);
+            await HelpDocRepo.updateVideo(flow.docId, video);
+            const itemView = await buildOwnerDocItemView(flow.section, flow.docId, page);
+            await ctx.bot.sendMessage(ctx.replyTarget, {
+                message: `✅ Video saved.\n\n${itemView.text}`,
+                buttons: itemView.buttons
+            });
+            return true;
+        }
+
+        if (flow.kind === "OWNER_DOC_DEL" && flow.section) {
+            await HelpFlowStore.clear(ctx.senderId);
+            const deleted = await HelpDocRepo.deleteByName(flow.section, raw);
+            const view = buildSectionActionMenuView(flow.section);
+            const prefix = deleted
+                ? `🗑 Deleted **${escapeTgText(deleted.displayName)}** (Slot ${deleted.slot + 1} on Page ${deleted.page + 1} is now Empty).`
+                : `⚠️ Button "${escapeTgText(raw)}" not found.`;
+            await ctx.bot.sendMessage(ctx.replyTarget, {
+                message: `${prefix}\n\n${view.text}`,
+                buttons: view.buttons
+            });
+            return true;
+        }
+
+        if (flow.kind === "OWNER_FAQ_ANS_NUM") {
+            const num = parseQuestionNumber(raw);
+            const found = await FaqRepo.getByVisibleNumber(num);
+            if (!found) {
+                await ctx.bot.sendMessage(ctx.replyTarget, {
+                    message: "⚠️ Invalid question number. Send a valid question number:",
+                    buttons: [[Button.inline("❌ Cancel", Buffer.from("docmgr:faqs"))]]
+                });
+                return true;
+            }
+            await HelpFlowStore.set({
+                userId: ctx.senderId,
+                kind: "OWNER_FAQ_ANS_TEXT",
+                questionId: found.record.questionId,
+                questionNumber: found.number
+            });
+            await ctx.bot.sendMessage(ctx.replyTarget, {
+                message: "Send your answer.",
+                buttons: [[Button.inline("❌ Cancel", Buffer.from("docmgr:faqs"))]]
+            });
+            return true;
+        }
+
+        if (flow.kind === "OWNER_FAQ_ANS_TEXT" && flow.questionId) {
+            await HelpFlowStore.clear(ctx.senderId);
+            await FaqRepo.setAnswerByQuestionId(flow.questionId, ctx.senderId, raw);
+            const view = buildFaqManagementMenuView();
+            await ctx.bot.sendMessage(ctx.replyTarget, {
+                message: `✅ Saved answer for **Q${flow.questionNumber || ""}**.\n\n${view.text}`,
+                buttons: view.buttons
+            });
+            return true;
+        }
+
+        if (flow.kind === "OWNER_FAQ_EDIT_NUM") {
+            const num = parseQuestionNumber(raw);
+            const found = await FaqRepo.getByVisibleNumber(num);
+            if (!found) {
+                await ctx.bot.sendMessage(ctx.replyTarget, {
+                    message: "⚠️ Invalid question number. Send a valid question number:",
+                    buttons: [[Button.inline("❌ Cancel", Buffer.from("docmgr:faqs"))]]
+                });
+                return true;
+            }
+            await HelpFlowStore.set({
+                userId: ctx.senderId,
+                kind: "OWNER_FAQ_EDIT_TEXT",
+                questionId: found.record.questionId,
+                questionNumber: found.number
+            });
+            await ctx.bot.sendMessage(ctx.replyTarget, {
+                message: "Send your new answer.",
+                buttons: [[Button.inline("❌ Cancel", Buffer.from("docmgr:faqs"))]]
+            });
+            return true;
+        }
+
+        if (flow.kind === "OWNER_FAQ_EDIT_TEXT" && flow.questionId) {
+            await HelpFlowStore.clear(ctx.senderId);
+            await FaqRepo.setAnswerByQuestionId(flow.questionId, ctx.senderId, raw);
+            const view = buildFaqManagementMenuView();
+            await ctx.bot.sendMessage(ctx.replyTarget, {
+                message: `✅ Updated answer for **Q${flow.questionNumber || ""}**.\n\n${view.text}`,
+                buttons: view.buttons
+            });
+            return true;
+        }
+
+        if (flow.kind === "OWNER_FAQ_DEL_NUM") {
+            const num = parseQuestionNumber(raw);
+            await HelpFlowStore.clear(ctx.senderId);
+            const deleted = await FaqRepo.deleteByVisibleNumber(num);
+            const view = buildFaqManagementMenuView();
+            const prefix = deleted
+                ? `🗑 Deleted **Q${num}** and recalculated sequential numbering.`
+                : "⚠️ Invalid question number.";
+            await ctx.bot.sendMessage(ctx.replyTarget, {
+                message: `${prefix}\n\n${view.text}`,
+                buttons: view.buttons
+            });
+            return true;
+        }
+
+        if (flow.kind === "OWNER_FAQ_BLOCK_NUM") {
+            const num = parseQuestionNumber(raw);
+            await HelpFlowStore.clear(ctx.senderId);
+            const blocked = await FaqRepo.blockUserByQuestionNumber(num, ctx.senderId);
+            const view = buildFaqManagementMenuView();
+            const prefix = blocked
+                ? `🚫 Blocked user \`${blocked.blockedUserId}\` (submitter of **Q${blocked.questionNumber}**) from submitting FAQ questions.`
+                : "⚠️ Invalid question number.";
+            await ctx.bot.sendMessage(ctx.replyTarget, {
+                message: `${prefix}\n\n${view.text}`,
+                buttons: view.buttons
+            });
+            return true;
+        }
+
+        if (flow.kind === "OWNER_FAQ_UNBLOCK_ID") {
+            const targetId = raw.replace(/[^0-9]/g, "");
+            await HelpFlowStore.clear(ctx.senderId);
+            await FaqRepo.unblockUser(targetId);
+            const view = buildFaqManagementMenuView();
+            await ctx.bot.sendMessage(ctx.replyTarget, {
+                message: `Now this user can use Add Question.\n\n${view.text}`,
+                buttons: view.buttons
+            });
+            return true;
+        }
+    } catch (err: unknown) {
+        const msg = err instanceof Error ? err.message : "Operation failed.";
+        const menu = buildDocManagerMenuView();
+        await ctx.bot.sendMessage(ctx.replyTarget, {
+            message: `⚠️ ${escapeTgText(msg)}\n\n${menu.text}`,
+            buttons: menu.buttons
+        });
+        return true;
+    }
+
+    return false;
 }
 
 export function registerDocManagerHandlers(): void {
-    BotEvents.registerDmCommand("docs", async (ctx) => {
-        if (!ctx.isPrivateChat) {
-            await ctx.bot.sendMessage(ctx.replyTarget, {
-                message: "⚠️ Documentation Manager is available only in private DM.",
-                replyTo: ctx.message?.id
-            });
-            return;
-        }
-        if (!(await canAccessDocumentationManager(ctx.senderId))) {
-            await ctx.bot.sendMessage(ctx.replyTarget, {
-                message: "⛔ Permission denied. Documentation Manager requires Owner or Doc Admin access."
-            });
-            return;
-        }
-        const view = await buildDocManagerDashboardView();
-        await ctx.bot.sendMessage(ctx.replyTarget, {
-            message: view.text,
-            buttons: view.buttons
-        });
-    });
+    BotEvents.registerInterceptor(handleOwnerDocManagerInput);
 
     ButtonRouter.registerPrefix("docmgr:", async (ctx) => {
-        if (!(await canAccessDocumentationManager(ctx.userId))) {
+        if (!isOwner(ctx.userId)) {
             if (typeof ctx.event?.answer === "function") {
                 await ctx.event.answer({ message: "⛔ Permission denied.", alert: true }).catch(() => {});
             }
@@ -281,172 +434,215 @@ export function registerDocManagerHandlers(): void {
         }
 
         if (ctx.data === "docmgr:home") {
-            const view = await buildDocManagerDashboardView();
+            await HelpFlowStore.clear(ctx.userId);
+            const view = buildDocManagerMenuView();
             await editMenuMessage(ctx.event, ctx.bot, view.text, view.buttons);
             return;
         }
 
-        if (ctx.data === "docmgr:menu") {
-            const view = buildDocManagerMainMenuView();
+        if (ctx.data === "docmgr:bot" || ctx.data === "docmgr:userbot") {
+            await HelpFlowStore.clear(ctx.userId);
+            const section = ctx.data.split(":")[1] as HelpSection;
+            const view = buildSectionActionMenuView(section);
             await editMenuMessage(ctx.event, ctx.bot, view.text, view.buttons);
             return;
         }
 
-        if (ctx.data.startsWith("docmgr:audit:home:")) {
-            const page = Number(ctx.data.split(":")[3] || "0") || 0;
-            const view = await buildAuditLogView(page);
-            await editMenuMessage(ctx.event, ctx.bot, view.text, view.buttons);
-            return;
-        }
-
-        if (ctx.data === "docmgr:sec:pubperm" || ctx.data === "docmgr:publish:home") {
-            const view = await buildPublishingAndPermissionsHomeView(ctx.userId);
-            await editMenuMessage(ctx.event, ctx.bot, view.text, view.buttons);
-            return;
-        }
-
-        if (ctx.data.startsWith("docmgr:sec:")) {
-            const sectionKey = ctx.data.slice("docmgr:sec:".length);
-            const requiredPerm = SECTION_PERMISSION_MAP[sectionKey];
-            if (requiredPerm && !(await HelpPermissions.hasPermission(ctx.userId, requiredPerm))) {
-                if (typeof ctx.event?.answer === "function") {
-                    await ctx.event
-                        .answer({ message: `⛔ Requires permission: ${requiredPerm}`, alert: true })
-                        .catch(() => {});
-                }
-                return;
-            }
-            if (sectionKey === "cmd") {
-                const view = buildCommandManagerMenuView();
-                await editMenuMessage(ctx.event, ctx.bot, view.text, view.buttons);
-                return;
-            }
-            if (sectionKey === "cat") {
-                const view = await buildCategoryManagerHomeView();
-                await editMenuMessage(ctx.event, ctx.bot, view.text, view.buttons);
-                return;
-            }
-            if (sectionKey === "guide") {
-                const view = await buildGuideEditorHomeView();
-                await editMenuMessage(ctx.event, ctx.bot, view.text, view.buttons);
-                return;
-            }
-            if (sectionKey === "media") {
-                const view = await buildMediaLibraryHomeView();
-                await editMenuMessage(ctx.event, ctx.bot, view.text, view.buttons);
-                return;
-            }
-            if (sectionKey === "lang") {
-                const view = await buildLanguageManagerHomeView();
-                await editMenuMessage(ctx.event, ctx.bot, view.text, view.buttons);
-                return;
-            }
-            if (sectionKey === "search") {
-                const view = await buildSearchDiscoveryPanelView();
-                await editMenuMessage(ctx.event, ctx.bot, view.text, view.buttons);
-                return;
-            }
-            if (sectionKey === "tut") {
-                const view = await buildTutorialManagerHomeView();
-                await editMenuMessage(ctx.event, ctx.bot, view.text, view.buttons);
-                return;
-            }
-            if (sectionKey === "vis") {
-                const view = await buildPlatformVisibilityHomeView();
-                await editMenuMessage(ctx.event, ctx.bot, view.text, view.buttons);
-                return;
-            }
-            if (sectionKey === "rev") {
-                const view = await buildRevisionHistoryHomeView(0);
-                await editMenuMessage(ctx.event, ctx.bot, view.text, view.buttons);
-                return;
-            }
-            const view = buildSectionShellView(sectionKey);
-            await editMenuMessage(ctx.event, ctx.bot, view.text, view.buttons);
-            return;
-        }
-
-        // Quick action routes from Documentation Manager dashboard
-        if (ctx.data === "docmgr:cmd:add") {
-            if (!(await HelpPermissions.hasPermission(ctx.userId, "help.command.create"))) {
-                if (typeof ctx.event?.answer === "function") {
-                    await ctx.event.answer({ message: "⛔ Requires help.command.create", alert: true }).catch(() => {});
-                }
-                return;
-            }
-            const view = buildCommandManagerMenuView();
-            await editMenuMessage(ctx.event, ctx.bot, view.text, view.buttons);
-            return;
-        }
-
-        if (ctx.data === "docmgr:guide:add") {
-            if (!(await HelpPermissions.hasPermission(ctx.userId, "help.guide.edit"))) {
-                if (typeof ctx.event?.answer === "function") {
-                    await ctx.event.answer({ message: "⛔ Requires help.guide.edit", alert: true }).catch(() => {});
-                }
-                return;
-            }
-            const view = await buildGuideEditorHomeView();
-            await editMenuMessage(ctx.event, ctx.bot, view.text, view.buttons);
-            return;
-        }
-
-        if (ctx.data === "docmgr:tut:add") {
-            if (!(await HelpPermissions.hasPermission(ctx.userId, "help.tutorial.manage"))) {
-                if (typeof ctx.event?.answer === "function") {
-                    await ctx.event.answer({ message: "⛔ Requires help.tutorial.manage", alert: true }).catch(() => {});
-                }
-                return;
-            }
-            const view = await buildTutorialManagerHomeView();
-            await editMenuMessage(ctx.event, ctx.bot, view.text, view.buttons);
-            return;
-        }
-
-        if (ctx.data === "docmgr:media:add") {
-            if (!(await HelpPermissions.hasPermission(ctx.userId, "help.media.manage"))) {
-                if (typeof ctx.event?.answer === "function") {
-                    await ctx.event.answer({ message: "⛔ Requires help.media.manage", alert: true }).catch(() => {});
-                }
-                return;
-            }
-            const view = await buildMediaLibraryHomeView();
-            await editMenuMessage(ctx.event, ctx.bot, view.text, view.buttons);
-            return;
-        }
-
-        if (ctx.data === "docmgr:seed:run") {
-            if (!(await HelpPermissions.hasPermission(ctx.userId, "help.publish"))) {
-                if (typeof ctx.event?.answer === "function") {
-                    await ctx.event.answer({ message: "⛔ Requires help.publish", alert: true }).catch(() => {});
-                }
-                return;
-            }
-            const rep = await seedDefaultDocumentation();
-            const hiRep = await seedHindiTranslations();
-            const unmappedLine =
-                rep.unmappedRuntimeCommands.length > 0
-                    ? `\n• **Unmapped Runtime Commands:** ${rep.unmappedRuntimeCommands.map((u) => `\`${u.commandKey}\``).join(", ")}`
-                    : "";
-            const dash = await buildDocManagerDashboardView();
+        if (ctx.data === "docmgr:bot:add" || ctx.data === "docmgr:userbot:add") {
+            const section = ctx.data.split(":")[1] as HelpSection;
+            const example = section === "bot" ? "/ping" : ".ping";
+            const label = section === "bot" ? "Bot" : "Userbot";
+            await HelpFlowStore.set({
+                userId: ctx.userId,
+                kind: "OWNER_DOC_ADD",
+                section
+            });
             await editMenuMessage(
                 ctx.event,
                 ctx.bot,
-                `🌱 **Built-in Documentation Seeder Report**\n• **Seeded Commands:** \`${rep.seededCommands.length}\` | **Categories:** \`${rep.seededCategories.length}\`\n• **Hindi (hi) Seeded:** \`${hiRep.seededCommands.length}\` cmds, \`${hiRep.seededCategories.length}\` cats\n• **Preserved Owner-Edited:** \`${rep.skippedOwnerEditedCommands.length}\` | **Unchanged:** \`${rep.skippedUnchangedCommands.length}\`\n• **Runtime-Verified:** \`${rep.implementedRuntimeCommands.length}\` | **Doc-Only:** \`${rep.documentationOnlyCommands.length}\`${unmappedLine}\n\n${dash.text}`,
-                dash.buttons
+                `Send name to create a button inside ${label} matrix.\n\nExample: ${example}`,
+                [[Button.inline("❌ Cancel", Buffer.from(`docmgr:${section}`))]]
             );
             return;
         }
 
-        if (ctx.data === "docmgr:lang:home") {
-            if (!(await HelpPermissions.hasPermission(ctx.userId, "help.translation.edit"))) {
-                if (typeof ctx.event?.answer === "function") {
-                    await ctx.event.answer({ message: "⛔ Requires help.translation.edit", alert: true }).catch(() => {});
-                }
-                return;
-            }
-            const view = await buildLanguageManagerHomeView();
+        if (ctx.data.startsWith("docmgr:bot:edit:") || ctx.data.startsWith("docmgr:userbot:edit:")) {
+            await HelpFlowStore.clear(ctx.userId);
+            const parts = ctx.data.split(":");
+            const section = parts[1] as HelpSection;
+            const page = Number(parts[3] || "0") || 0;
+            const view = await buildOwnerEditMatrixView(section, page);
             await editMenuMessage(ctx.event, ctx.bot, view.text, view.buttons);
+            return;
+        }
+
+        if (ctx.data.startsWith("docmgr:bot:item:") || ctx.data.startsWith("docmgr:userbot:item:")) {
+            await HelpFlowStore.clear(ctx.userId);
+            const parts = ctx.data.split(":");
+            const section = parts[1] as HelpSection;
+            const docId = parts[3] || "";
+            const page = Number(parts[4] || "0") || 0;
+            const view = await buildOwnerDocItemView(section, docId, page);
+            await editMenuMessage(ctx.event, ctx.bot, view.text, view.buttons);
+            return;
+        }
+
+        if (ctx.data.startsWith("docmgr:bot:exp:") || ctx.data.startsWith("docmgr:userbot:exp:")) {
+            const parts = ctx.data.split(":");
+            const section = parts[1] as HelpSection;
+            const docId = parts[3] || "";
+            const page = Number(parts[4] || "0") || 0;
+            const doc = await HelpDocRepo.getById(docId);
+            if (!doc) return;
+            await HelpFlowStore.set({
+                userId: ctx.userId,
+                kind: "OWNER_DOC_EXP",
+                section,
+                docId,
+                page
+            });
+            await editMenuMessage(
+                ctx.event,
+                ctx.bot,
+                `Send your new ${escapeTgText(doc.displayName)} explanation.`,
+                [[Button.inline("❌ Cancel", Buffer.from(`docmgr:${section}:item:${docId}:${page}`))]]
+            );
+            return;
+        }
+
+        if (ctx.data.startsWith("docmgr:bot:vid:") || ctx.data.startsWith("docmgr:userbot:vid:")) {
+            const parts = ctx.data.split(":");
+            const section = parts[1] as HelpSection;
+            const docId = parts[3] || "";
+            const page = Number(parts[4] || "0") || 0;
+            const doc = await HelpDocRepo.getById(docId);
+            if (!doc) return;
+            await HelpFlowStore.set({
+                userId: ctx.userId,
+                kind: "OWNER_DOC_VID",
+                section,
+                docId,
+                page
+            });
+            await editMenuMessage(
+                ctx.event,
+                ctx.bot,
+                `Send your video for ${escapeTgText(doc.displayName)}.`,
+                [[Button.inline("❌ Cancel", Buffer.from(`docmgr:${section}:item:${docId}:${page}`))]]
+            );
+            return;
+        }
+
+        if (ctx.data === "docmgr:bot:delete" || ctx.data === "docmgr:userbot:delete") {
+            const section = ctx.data.split(":")[1] as HelpSection;
+            await HelpFlowStore.set({
+                userId: ctx.userId,
+                kind: "OWNER_DOC_DEL",
+                section
+            });
+            await editMenuMessage(
+                ctx.event,
+                ctx.bot,
+                "Send name of button to be deleted.",
+                [[Button.inline("❌ Cancel", Buffer.from(`docmgr:${section}`))]]
+            );
+            return;
+        }
+
+        if (ctx.data === "docmgr:faqs") {
+            await HelpFlowStore.clear(ctx.userId);
+            const view = buildFaqManagementMenuView();
+            await editMenuMessage(ctx.event, ctx.bot, view.text, view.buttons);
+            return;
+        }
+
+        if (ctx.data.startsWith("docmgr:faqs:unanswered:")) {
+            await HelpFlowStore.clear(ctx.userId);
+            const page = Number(ctx.data.split(":")[3] || "0") || 0;
+            const view = await buildOwnerUnansweredFaqView(page);
+            await editMenuMessage(ctx.event, ctx.bot, view.text, view.buttons);
+            return;
+        }
+
+        if (ctx.data === "docmgr:faqs:answer:start") {
+            await HelpFlowStore.set({
+                userId: ctx.userId,
+                kind: "OWNER_FAQ_ANS_NUM"
+            });
+            await editMenuMessage(
+                ctx.event,
+                ctx.bot,
+                "Which question number do you want to answer?",
+                [[Button.inline("❌ Cancel", Buffer.from("docmgr:faqs"))]]
+            );
+            return;
+        }
+
+        if (ctx.data.startsWith("docmgr:faqs:editlist:")) {
+            await HelpFlowStore.clear(ctx.userId);
+            const page = Number(ctx.data.split(":")[3] || "0") || 0;
+            const view = await buildOwnerEditFaqListView(page);
+            await editMenuMessage(ctx.event, ctx.bot, view.text, view.buttons);
+            return;
+        }
+
+        if (ctx.data === "docmgr:faqs:edit:start") {
+            await HelpFlowStore.set({
+                userId: ctx.userId,
+                kind: "OWNER_FAQ_EDIT_NUM"
+            });
+            await editMenuMessage(
+                ctx.event,
+                ctx.bot,
+                "Which question number should be edited?",
+                [[Button.inline("❌ Cancel", Buffer.from("docmgr:faqs"))]]
+            );
+            return;
+        }
+
+        if (ctx.data === "docmgr:faqs:delete") {
+            await HelpFlowStore.set({
+                userId: ctx.userId,
+                kind: "OWNER_FAQ_DEL_NUM"
+            });
+            await editMenuMessage(
+                ctx.event,
+                ctx.bot,
+                "Send question number to delete.",
+                [[Button.inline("❌ Cancel", Buffer.from("docmgr:faqs"))]]
+            );
+            return;
+        }
+
+        if (ctx.data === "docmgr:faqs:block") {
+            await HelpFlowStore.set({
+                userId: ctx.userId,
+                kind: "OWNER_FAQ_BLOCK_NUM"
+            });
+            await editMenuMessage(
+                ctx.event,
+                ctx.bot,
+                "Send the question number to identify the user who submitted it:",
+                [
+                    [Button.inline("🔓 Unblock", Buffer.from("docmgr:faqs:unblock"))],
+                    [Button.inline("🔙 Back", Buffer.from("docmgr:faqs"))]
+                ]
+            );
+            return;
+        }
+
+        if (ctx.data === "docmgr:faqs:unblock") {
+            await HelpFlowStore.set({
+                userId: ctx.userId,
+                kind: "OWNER_FAQ_UNBLOCK_ID"
+            });
+            await editMenuMessage(
+                ctx.event,
+                ctx.bot,
+                "Send the user's Telegram ID to unblock:",
+                [[Button.inline("❌ Cancel", Buffer.from("docmgr:faqs"))]]
+            );
         }
     });
 }
+

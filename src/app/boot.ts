@@ -1,18 +1,16 @@
+import fs from "fs";
+import { isProcessAlive, resolveSupervisorPaths } from "../cli/supervisor";
+import { getDatabaseEndpoints } from "../config/databases";
 import { ENV } from "../config/env";
 import { runProductionStartupChecklist } from "../config/startup-check";
-import { getDatabaseEndpoints } from "../config/databases";
 import { DependencyHealth } from "../core/common-types";
 import { logger } from "../core/logger";
 import { initializeDatabases, probeAllDatabases } from "../data";
 import { Archiver } from "../features/archive/watcher";
 import { registerAllFeatures } from "../features/register";
-import { seedDefaultDocumentation } from "../features/help/seeder/default-docs-seeder";
-import { seedHindiTranslations } from "../features/help/seeder/hindi-docs-seeder";
 import { startTaskWorker } from "../features/tasks/worker";
 import { BotClient } from "../telegram/bot/client";
 import { UserAccounts } from "../telegram/user/accounts";
-import { isProcessAlive, resolveSupervisorPaths } from "../cli/supervisor";
-import fs from "fs";
 import { setHealthProbe, startHealthServer } from "./health";
 
 export async function bootApplication(): Promise<void> {
@@ -58,14 +56,6 @@ export async function bootApplication(): Promise<void> {
     });
 
     await initializeDatabases();
-    await seedDefaultDocumentation().catch((err: unknown) => {
-        const message = err instanceof Error ? err.message : String(err);
-        logger.warn("boot", "default_help_seed_warning", { message });
-    });
-    await seedHindiTranslations().catch((err: unknown) => {
-        const message = err instanceof Error ? err.message : String(err);
-        logger.warn("boot", "hindi_help_seed_warning", { message });
-    });
     await startHealthServer(ENV.PORT);
     await Archiver.initWatchers();
 
@@ -76,3 +66,4 @@ export async function bootApplication(): Promise<void> {
     const configured = getDatabaseEndpoints(ENV).filter((ep) => ep.configured).map((ep) => ep.name);
     logger.info("boot", "runtime_operational", { port: ENV.PORT, configuredDatabases: configured, restoredSessions });
 }
+

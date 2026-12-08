@@ -3,7 +3,7 @@ import { ensureResolvableDns, resolveMongoSrvUri } from "../../config/dns";
 import { ENV } from "../../config/env";
 import { DependencyHealth } from "../../core/common-types";
 import { logger } from "../../core/logger";
-import { ensureHelpIndexes } from "../../features/help/shared/collections";
+import { ensureHelpIndexes } from "../../features/help/help.collections";
 import {
     UserMemoryDoc,
     ConversationTurnDoc,

@@ -4,7 +4,7 @@ import { ButtonRouter } from "../../telegram/router/buttons";
 import { BotEvents } from "../../telegram/bot/events";
 import { UserAccounts } from "../../telegram/user/accounts";
 import { buildBotHelpLandingScreen } from "../help/adapters/bot/bot-help-adapter";
-import { HelpStorageUnavailableError } from "../help/shared/collections";
+import { HelpStorageUnavailableError } from "../help/help.collections";
 
 export interface DashboardParams {
     userId: string;
