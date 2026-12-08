@@ -1,0 +1,2211 @@
+=== ROOT / DOC FILES ===
+.samosa-runtime/recon.txt
+README.md
+packages.txt
+requirements.txt
+
+=== FEATURE FILES (panel / help / menus) ===
+src/features/ai/agent.ts
+src/features/ai/assist.ts
+src/features/ai/llm.ts
+src/features/ai/memory.ts
+src/features/ai/ownership.ts
+src/features/ai/packs.ts
+src/features/ai/tools.ts
+src/features/archive/watcher.ts
+src/features/cleanup/delete.ts
+src/features/contacts/quick-dm.ts
+src/features/groups/moderation.ts
+src/features/help/adapters/bot/bot-help-adapter.ts
+src/features/help/adapters/userbot/userbot-help-adapter.ts
+src/features/help/adapters/web/web-help-server.ts
+src/features/help/audit/help-audit.ts
+src/features/help/cache/help-cache.ts
+src/features/help/categories/category-panel.ts
+src/features/help/categories/category-service.ts
+src/features/help/commands/command-panel.ts
+src/features/help/commands/command-service.ts
+src/features/help/commands/runtime-inspector.ts
+src/features/help/guides/guide-panel.ts
+src/features/help/guides/guide-service.ts
+src/features/help/media/media-panel.ts
+src/features/help/media/media-service.ts
+src/features/help/permissions/help-permissions.ts
+src/features/help/publishing/publishing-panel.ts
+src/features/help/publishing/revision-service.ts
+src/features/help/search/search-panel.ts
+src/features/help/search/search-service.ts
+src/features/help/seeder/default-docs-seeder.ts
+src/features/help/seeder/hindi-docs-seeder.ts
+src/features/help/shared/callback-codec.ts
+src/features/help/shared/collections.ts
+src/features/help/shared/help-engine.ts
+src/features/help/shared/prefix-config.ts
+src/features/help/shared/stats.ts
+src/features/help/shared/types.ts
+src/features/help/translations/translation-panel.ts
+src/features/help/translations/translation-service.ts
+src/features/help/tutorials/tutorial-panel.ts
+src/features/help/tutorials/tutorial-runner.ts
+src/features/help/tutorials/tutorial-service.ts
+src/features/login/code-delivery.ts
+src/features/login/code-input.ts
+src/features/login/code-request.ts
+src/features/login/code-resend.ts
+src/features/login/country.ts
+src/features/login/dashboard-view.ts
+src/features/login/errors.ts
+src/features/login/flow.ts
+src/features/login/manage.ts
+src/features/login/phone-parser.ts
+src/features/login/phone-review.ts
+src/features/login/phone.ts
+src/features/login/provider.ts
+src/features/login/qr-login.ts
+src/features/login/rate-limit.ts
+src/features/login/session-health.ts
+src/features/login/session-latency.ts
+src/features/login/session-save.ts
+src/features/login/session-timestamp.ts
+src/features/login/state-compat.ts
+src/features/login/state.ts
+src/features/login/telegram.ts
+src/features/login/two-step.ts
+src/features/media/fun.ts
+src/features/media/stickers.ts
+src/features/menus/screens.ts
+src/features/menus/start.ts
+src/features/panel/control/owner-panel.ts
+src/features/panel/dmui.formatter.ts
+src/features/panel/dmui.storage.ts
+src/features/panel/dmui.ts
+src/features/panel/views/doc-manager.ts
+src/features/presence/status.ts
+src/features/profile/clone.ts
+src/features/register.ts
+src/features/support/feedback.ts
+src/features/system/info.ts
+src/features/tasks/scheduler.ts
+src/features/tasks/worker.ts
+src/features/vault/items.ts
+
+=== src/features/register.ts (1-160) ===
+1: import { BotEvents } from "../telegram/bot/events";
+2: import { registerAssistCommands } from "./ai/assist";
+3: import { registerOwnershipCommands } from "./ai/ownership";
+4: import { registerAssistPackCommands } from "./ai/packs";
+5: import { registerArchiveHandlers } from "./archive/watcher";
+6: import { registerCleanupCommands } from "./cleanup/delete";
+7: import { registerContactCommands } from "./contacts/quick-dm";
+8: import { registerGroupCommands } from "./groups/moderation";
+9: import { registerLoginFlowHandlers } from "./login/flow";
+10: import { registerSessionManageHandlers } from "./login/manage";
+11: import { registerMediaFunCommands } from "./media/fun";
+12: import { registerMediaStickerCommands } from "./media/stickers";
+13: import { registerMenuHandlers } from "./menus/screens";
+14: import { registerStartHandlers } from "./menus/start";
+15: import { registerDmuiHandlers } from "./panel/dmui";
+16: import { registerOwnerPanelHandlers } from "./panel/control/owner-panel";
+17: import { registerDocManagerHandlers } from "./panel/views/doc-manager";
+18: import { registerCommandManagerHandlers } from "./help/commands/command-panel";
+19: import { registerCategoryManagerHandlers } from "./help/categories/category-panel";
+20: import { registerGuideEditorHandlers } from "./help/guides/guide-panel";
+21: import { registerMediaLibraryHandlers } from "./help/media/media-panel";
+22: import { registerLanguageManagerHandlers } from "./help/translations/translation-panel";
+23: import { registerSearchPanelHandlers } from "./help/search/search-panel";
+24: import { registerBotHelpCenterHandlers } from "./help/adapters/bot/bot-help-adapter";
+25: import { registerUserbotHelpCenterHandlers } from "./help/adapters/userbot/userbot-help-adapter";
+26: import { registerTutorialManagerHandlers } from "./help/tutorials/tutorial-panel";
+27: import { registerBotTutorialRunnerHandlers } from "./help/tutorials/tutorial-runner";
+28: import { registerPublishingAndRevisionHandlers } from "./help/publishing/publishing-panel";
+29: import { registerPresenceCommands } from "./presence/status";
+30: import { registerProfileCommands } from "./profile/clone";
+31: import { registerSupportHandlers } from "./support/feedback";
+32: import { registerSystemCommands } from "./system/info";
+33: import { registerTaskCommands } from "./tasks/scheduler";
+34: import { registerVaultCommands } from "./vault/items";
+35: 
+36: let registered = false;
+37: 
+38: export function registerAllFeatures(): void {
+39:     if (registered) return;
+40:     registered = true;
+41: 
+42:     // Batch 1: Diagnostics, Menus, Start, Login & Support
+43:     registerSystemCommands();
+44:     registerStartHandlers();
+45:     registerMenuHandlers();
+46:     registerLoginFlowHandlers();
+47:     registerSessionManageHandlers();
+48:     registerSupportHandlers();
+49: 
+50:     // Batch 2: Cleanup, Presence, Profile Cloning, Contacts, Vault & Media/Stickers
+51:     registerCleanupCommands();
+52:     registerPresenceCommands();
+53:     registerProfileCommands();
+54:     registerContactCommands();
+55:     registerVaultCommands();
+56:     registerMediaStickerCommands();
+57:     registerMediaFunCommands();
+58: 
+59:     // Batch 3: Group Moderation, Scheduled Tasks, Archiver & DMUI Panel
+60:     registerGroupCommands();
+61:     registerTaskCommands();
+62:     registerArchiveHandlers();
+63:     registerDmuiHandlers();
+64:     registerOwnerPanelHandlers();
+65:     registerDocManagerHandlers();
+66:     registerCommandManagerHandlers();
+67:     registerCategoryManagerHandlers();
+68:     registerGuideEditorHandlers();
+69:     registerMediaLibraryHandlers();
+70:     registerLanguageManagerHandlers();
+71:     registerSearchPanelHandlers();
+72:     registerBotHelpCenterHandlers();
+73:     registerUserbotHelpCenterHandlers();
+74:     registerTutorialManagerHandlers();
+75:     registerBotTutorialRunnerHandlers();
+76:     registerPublishingAndRevisionHandlers();
+77: 
+78:     // Batch 4: AI Assistant, Autonomous Away Proxy, Sticker Packs & Ownership
+79:     registerAssistPackCommands();
+80:     registerAssistCommands();
+81:     registerOwnershipCommands();
+82: 
+83:     BotEvents.registerDmCommand("cancel", async (ctx) => {
+84:         await ctx.bot.sendMessage(ctx.replyTarget, { message: "ℹ️ No active operation to cancel." });
+85:     });
+86: }
+87: 
+
+=== src/features/menus/screens.ts (1-160) ===
+1: import { Api, TelegramClient } from "telegram";
+2: import { Button } from "telegram/tl/custom/button";
+3: import { ButtonRouter } from "../../telegram/router/buttons";
+4: import { BotEvents } from "../../telegram/bot/events";
+5: import { UserAccounts } from "../../telegram/user/accounts";
+6: import { buildBotHelpLandingScreen } from "../help/adapters/bot/bot-help-adapter";
+7: import { HelpStorageUnavailableError } from "../help/shared/collections";
+8: 
+9: export interface DashboardParams {
+10:     userId: string;
+11:     firstName: string;
+12:     username?: string;
+13: }
+14: 
+15: export interface ScreenOutput {
+16:     text: string;
+17:     buttons: ReturnType<typeof Button.inline>[][];
+18: }
+19: 
+20: export function isUserSessionConnected(userId: string): boolean {
+21:     return UserAccounts.isUserConnected(userId);
+22: }
+23: 
+24: export async function editMenuMessage(
+25:     event: any,
+26:     client: TelegramClient,
+27:     text: string,
+28:     buttons: ReturnType<typeof Button.inline>[][],
+29:     formattingEntities?: Api.TypeMessageEntity[]
+30: ): Promise<void> {
+31:     const extra = formattingEntities && formattingEntities.length > 0 ? { formattingEntities } : {};
+32:     try {
+33:         if (typeof event?.edit === "function") {
+34:             await event.edit({ text, message: text, buttons, ...extra });
+35:             return;
+36:         }
+37:     } catch {}
+38: 
+39:     try {
+40:         const chatId = event?.chatId || event?.peerId || event?.senderId;
+41:         const msgId = event?.messageId || event?.id || event?.query?.msgId;
+42:         if (chatId && msgId) {
+43:             await client.editMessage(chatId, { message: msgId, text, buttons, ...extra });
+44:         }
+45:     } catch {}
+46: }
+47: 
+48: export function buildMainDashboard(params: DashboardParams): ScreenOutput {
+49:     const { userId, firstName, username } = params;
+50:     const isConnected = isUserSessionConnected(userId);
+51: 
+52:     const displayName = (firstName || "User").trim();
+53:     const displayUsername = username ? `@${username.replace(/^@/, "")}` : "None";
+54:     const displayStatus = isConnected ? "🟢 Connected" : "🔴 Disconnected";
+55: 
+56:     const text = [
+57:         `╭━⟮ ✦ 𝐒𝐀𝐌𝐎𝐒𝐀 𝐀𝐒𝐒𝐈𝐒𝐓𝐀𝐍𝐓 🥟 ✦ ⟯`,
+58:         `│`,
+59:         `│ 👤 Name: ${displayName}`,
+60:         `│ 🆔 ID: ${userId}`,
+61:         `│ 🌐 Username: ${displayUsername}`,
+62:         `│ ⚡ Status: ${displayStatus}`,
+63:         `│`,
+64:         `╰━━━━━━━━━━━━━━━━━━━━━━━━━━━━━✪`,
+65:         ``,
+66:         `Select an option below to manage your Samosa session:`
+67:     ].join("\n");
+68: 
+69:     const buttons = [
+70:         [
+71:             Button.inline(
+72:                 isConnected ? "🟢 Manage Session" : "⚡ Connect",
+73:                 Buffer.from(isConnected ? "menu_manage" : "menu_connect")
+74:             )
+75:         ],
+76:         [Button.inline("📖 Help & Guide", Buffer.from("menu_help"))],
+77:         [
+78:             Button.inline("💎 Invite & Earn", Buffer.from("menu_invite")),
+79:             Button.inline("👤 Profile", Buffer.from("menu_profile"))
+80:         ],
+81:         [
+82:             Button.inline("⚙️ Settings", Buffer.from("menu_settings")),
+83:             Button.inline("🌐 More", Buffer.from("menu_more"))
+84:         ],
+85:         [
+86:             Button.inline("⚠️ Report", Buffer.from("prompt_report")),
+87:             Button.inline("💡 Feedback", Buffer.from("prompt_feedback"))
+88:         ]
+89:     ];
+90: 
+91:     return { text, buttons };
+92: }
+93: 
+94: export function buildHelpMenu(): ScreenOutput {
+95:     const text = [
+96:         `📖 **Samosa Assistant — User Manual & Command Guide**`,
+97:         `━━━━━━━━━━━━━━━━━━━━━━━━━━━━━`,
+98:         `Samosa equips your Telegram account with modular automation, vault storage, and AI tools.`,
+99:         ``,
+100:         `⚡ **Core Commands (Run in any chat):**`,
+101:         `• \`.ping\` / \`.speed\` — Latency diagnostics and p50/p95/p99 stats`,
+102:         `• \`.assist <on|off>\` — Toggle autonomous AI assistant`,
+103:         `• \`.clone\` / \`.return\` — Copy or restore profile bio and photos`,
+104:         `• \`.save <name>\` / \`.get <name>\` — Store or retrieve vault notes/media (\`.s <name>\` alias)`,
+105:         `• \`.sticker\` — Convert replied photo to sticker (\`.s\` alias)`,
+106:         `• \`.set\` / \`.tasks\` — Schedule and manage background messages`,
+107:         ``,
+108:         `💡 _Tap below to return to the dashboard._`
+109:     ].join("\n");
+110: 
+111:     return {
+112:         text,
+113:         buttons: [
+114:             [Button.inline("📚 Open Samosa Help Center", Buffer.from("helpcenter:home"))],
+115:             [Button.inline("🔙 Back to Dashboard", Buffer.from("menu_home"))]
+116:         ]
+117:     };
+118: }
+119: 
+120: export function buildInviteMenu(userId: string, botUsername: string): ScreenOutput {
+121:     const cleanBot = botUsername.replace(/^@/, "");
+122:     const refLink = `https://t.me/${cleanBot}?start=ref_${userId}`;
+123:     const text = [
+124:         `💎 **Samosa Referral & Invite Matrix**`,
+125:         `━━━━━━━━━━━━━━━━━━━━━━━━━━━━━`,
+126:         `Share Samosa with friends to invite them to the platform.`,
+127:         ``,
+128:         `🔗 **Your Unique Referral Link:**`,
+129:         `\`${refLink}\``,
+130:         ``,
+131:         `🎁 **Reward:** 1 Priority Credit per verified user who connects a session.`
+132:     ].join("\n");
+133: 
+134:     return {
+135:         text,
+136:         buttons: [[Button.inline("🔙 Back to Dashboard", Buffer.from("menu_home"))]]
+137:     };
+138: }
+139: 
+140: export function buildProfileMenu(userId: string, firstName: string, username?: string): ScreenOutput {
+141:     const isConnected = isUserSessionConnected(userId);
+142:     const text = [
+143:         `👤 **Samosa Operator Profile**`,
+144:         `━━━━━━━━━━━━━━━━━━━━━━━━━━━━━`,
+145:         `• **Name:** ${firstName}`,
+146:         `• **User ID:** \`${userId}\``,
+147:         `• **Username:** ${username ? `@${username}` : "None"}`,
+148:         `• **Session State:** ${isConnected ? "🟢 Connected" : "🔴 Disconnected"}`,
+149:         `• **Encryption Protocol:** AES-256-GCM`
+150:     ].join("\n");
+151: 
+152:     return {
+153:         text,
+154:         buttons: [[Button.inline("🔙 Back to Dashboard", Buffer.from("menu_home"))]]
+155:     };
+156: }
+157: 
+158: export function buildSettingsMenu(userId: string): ScreenOutput {
+159:     const isConnected = isUserSessionConnected(userId);
+160:     const text = [
+
+=== src/features/help/adapters/bot/bot-help-adapter.ts (1-160) ===
+1: import { Button } from "telegram/tl/custom/button";
+2: import { ENV } from "../../../../config/env";
+3: import { BotEvents } from "../../../../telegram/bot/events";
+4: import { DmFlowCoordinator } from "../../../../telegram/bot/flow-coordinator";
+5: import { ButtonRouter } from "../../../../telegram/router/buttons";
+6: import { BotMessageContext } from "../../../../telegram/types";
+7: import { editMenuMessage } from "../../../menus/screens";
+8: import { MediaService } from "../../media/media-service";
+9: import { SearchService } from "../../search/search-service";
+10: import { decodeSafeCallback, encodeSafeCallback } from "../../shared/callback-codec";
+11: import { HelpStorageUnavailableError } from "../../shared/collections";
+12: import { HelpCenterEngine } from "../../shared/help-engine";
+13: import { TranslationService } from "../../translations/translation-service";
+14: 
+15: const botHelpSearchFlows = new Map<string, number>();
+16: 
+17: function resolveBotRole(userId: string): "OWNER" | "USER" {
+18:     return ENV.OWNER_IDS.includes(userId) ? "OWNER" : "USER";
+19: }
+20: 
+21: function getTelegramLangCode(sender: any): string | undefined {
+22:     return sender?.langCode || sender?.lang_code || undefined;
+23: }
+24: 
+25: export async function buildBotHelpLandingScreen(params: {
+26:     userId: string;
+27:     detectedTelegramLang?: string;
+28: }): Promise<{
+29:     text: string;
+30:     buttons: ReturnType<typeof Button.inline>[][];
+31: }> {
+32:     const lang = await TranslationService.getOrDetectUserLanguage(
+33:         params.userId,
+34:         params.detectedTelegramLang
+35:     );
+36:     const role = resolveBotRole(params.userId);
+37:     const landing = await HelpCenterEngine.getLandingData({
+38:         platform: "bot",
+39:         languageCode: lang,
+40:         actorRole: role
+41:     });
+42: 
+43:     const text = [
+44:         `📚 **SAMOSA HELP CENTER**`,
+45:         `━━━━━━━━━━━━━━━━━━━━━━━━━━━━━`,
+46:         `Explore Samosa commands, browse categories, read step-by-step guides, and follow interactive tutorials.`,
+47:         ``,
+48:         `• **Bot Commands:** \`${landing.commandCount}\` | **Categories:** \`${landing.categoryCount}\``,
+49:         `• **Guides:** \`${landing.guideCount}\` | **Tutorials:** \`${landing.tutorialCount}\` | **Videos:** \`${landing.videoCount}\``,
+50:         `• **Active Language:** \`${lang.toUpperCase()}\``
+51:     ].join("\n");
+52: 
+53:     const buttons = [
+54:         [
+55:             Button.inline("🔎 Search", Buffer.from("helpcenter:search")),
+56:             Button.inline("📚 All Commands", Buffer.from("helpcenter:cmds:0"))
+57:         ],
+58:         [
+59:             Button.inline("🗂 Categories", Buffer.from("helpcenter:cats:0")),
+60:             Button.inline("🎓 Tutorials", Buffer.from("helpcenter:tuts:0"))
+61:         ],
+62:         [
+63:             Button.inline("🎥 Video Guides", Buffer.from("helpcenter:vids:0")),
+64:             Button.inline("❓ FAQs", Buffer.from("helpcenter:faqs:0"))
+65:         ],
+66:         [
+67:             Button.inline("🌐 Language", Buffer.from("helpcenter:lang")),
+68:             Button.inline("🔙 Dashboard", Buffer.from("menu_home"))
+69:         ]
+70:     ];
+71: 
+72:     return { text, buttons };
+73: }
+74: 
+75: export async function buildBotAllCommandsScreen(params: {
+76:     userId: string;
+77:     page: number;
+78:     categoryId?: string;
+79: }): Promise<{
+80:     text: string;
+81:     buttons: ReturnType<typeof Button.inline>[][];
+82: }> {
+83:     const lang = await TranslationService.getOrDetectUserLanguage(params.userId);
+84:     const role = resolveBotRole(params.userId);
+85:     const pageSize = 5;
+86:     const res = await HelpCenterEngine.listCommands({
+87:         platform: "bot",
+88:         languageCode: lang,
+89:         actorRole: role,
+90:         categoryId: params.categoryId,
+91:         page: params.page,
+92:         pageSize
+93:     });
+94: 
+95:     const lines: string[] = [
+96:         params.categoryId
+97:             ? `🗂 **Category Commands (\`${params.categoryId}\`) — Page ${res.page + 1}**`
+98:             : `📚 **All Samosa Bot Commands — Page ${res.page + 1}**`,
+99:         `━━━━━━━━━━━━━━━━━━━━━━━━━━━━━`
+100:     ];
+101: 
+102:     if (res.items.length === 0) {
+103:         lines.push("_No published Bot commands available in this section yet._");
+104:     } else {
+105:         for (const item of res.items) {
+106:             lines.push(
+107:                 `• **${item.commandName}** — \`${item.syntax}\`\n  ${item.shortDescription} _(${item.availablePlatformsLabel} · Perm: ${item.requiredPermissions})_`
+108:             );
+109:         }
+110:     }
+111: 
+112:     const buttons: ReturnType<typeof Button.inline>[][] = res.items.map((item) => [
+113:         Button.inline(
+114:             `📘 ${item.commandName} (${item.syntax})`,
+115:             Buffer.from(encodeSafeCallback("helpcenter:cmd:", [item.commandKey]))
+116:         )
+117:     ]);
+118: 
+119:     const nav: ReturnType<typeof Button.inline>[] = [];
+120:     const prefix = params.categoryId ? `helpcenter:catcmds:${params.categoryId}` : "helpcenter:cmds";
+121:     if (res.page > 0) {
+122:         nav.push(Button.inline("⬅️ Prev", Buffer.from(`${prefix}:${res.page - 1}`)));
+123:     }
+124:     if ((res.page + 1) * pageSize < res.total) {
+125:         nav.push(Button.inline("Next ➡️", Buffer.from(`${prefix}:${res.page + 1}`)));
+126:     }
+127:     if (nav.length > 0) buttons.push(nav);
+128: 
+129:     buttons.push([
+130:         Button.inline(
+131:             params.categoryId ? "⬅️ Categories" : "⬅️ Help Center",
+132:             Buffer.from(params.categoryId ? "helpcenter:cats:0" : "helpcenter:home")
+133:         )
+134:     ]);
+135: 
+136:     return { text: lines.join("\n"), buttons };
+137: }
+138: 
+139: export async function buildBotCommandDetailScreen(params: {
+140:     userId: string;
+141:     commandKey: string;
+142: }): Promise<{
+143:     text: string;
+144:     buttons: ReturnType<typeof Button.inline>[][];
+145: }> {
+146:     const lang = await TranslationService.getOrDetectUserLanguage(params.userId);
+147:     const role = resolveBotRole(params.userId);
+148:     const detail = await HelpCenterEngine.getCommandDetails({
+149:         platform: "bot",
+150:         languageCode: lang,
+151:         actorRole: role,
+152:         commandKey: params.commandKey
+153:     });
+154: 
+155:     if (!detail) {
+156:         return {
+157:             text: `⚠️ Command \`${params.commandKey}\` is not available on Samosa Bot.`,
+158:             buttons: [[Button.inline("⬅️ All Commands", Buffer.from("helpcenter:cmds:0"))]]
+159:         };
+160:     }
+
+=== src/features/help/categories/category-panel.ts (1-120) ===
+1: import { Button } from "telegram/tl/custom/button";
+2: import { BotEvents } from "../../../telegram/bot/events";
+3: import { DmFlowCoordinator } from "../../../telegram/bot/flow-coordinator";
+4: import { ButtonRouter } from "../../../telegram/router/buttons";
+5: import { BotMessageContext } from "../../../telegram/types";
+6: import { editMenuMessage } from "../../menus/screens";
+7: import { HelpPermissions } from "../permissions/help-permissions";
+8: import { CategoryService, normalizeCategoryId } from "./category-service";
+9: 
+10: interface CategoryFlowState {
+11:     userId: string;
+12:     mode:
+13:         | "CREATE_ID"
+14:         | "CREATE_NAME"
+15:         | "CREATE_DESC"
+16:         | "CREATE_ICON"
+17:         | "EDIT_NAME"
+18:         | "EDIT_DESC"
+19:         | "EDIT_ICON"
+20:         | "EDIT_ORDER"
+21:         | "EDIT_LOCALE";
+22:     targetCategoryId?: string;
+23:     draftId?: string;
+24:     draftName?: string;
+25:     draftDesc?: string;
+26:     expiresAt: number;
+27: }
+28: 
+29: const categoryFlows = new Map<string, CategoryFlowState>();
+30: 
+31: export function clearCategoryFlowForTest(userId?: string): void {
+32:     if (userId) categoryFlows.delete(userId);
+33:     else categoryFlows.clear();
+34: }
+35: 
+36: function setCategoryFlow(state: Omit<CategoryFlowState, "expiresAt">): void {
+37:     void DmFlowCoordinator.activate(state.userId, "category_panel");
+38:     categoryFlows.set(state.userId, {
+39:         ...state,
+40:         expiresAt: Date.now() + 10 * 60 * 1000
+41:     });
+42: }
+43: 
+44: function getCategoryFlow(userId: string): CategoryFlowState | null {
+45:     const entry = categoryFlows.get(userId);
+46:     if (!entry) return null;
+47:     if (Date.now() > entry.expiresAt) {
+48:         categoryFlows.delete(userId);
+49:         return null;
+50:     }
+51:     return entry;
+52: }
+53: 
+54: export async function buildCategoryManagerHomeView(): Promise<{
+55:     text: string;
+56:     buttons: ReturnType<typeof Button.inline>[][];
+57: }> {
+58:     const categories = await CategoryService.listCategories({ includeDrafts: true });
+59:     const lines: string[] = [
+60:         `2️⃣ **Category Manager**`,
+61:         `━━━━━━━━━━━━━━━━━━━━━━━━━━━━━`,
+62:         `• **Active Categories:** \`${categories.length}\``,
+63:         ``
+64:     ];
+65: 
+66:     if (categories.length === 0) {
+67:         lines.push("_No categories configured yet. Tap Create Category below._");
+68:     } else {
+69:         for (const cat of categories.slice(0, 10)) {
+70:             const vis = [
+71:                 cat.visibility.bot ? "Bot" : null,
+72:                 cat.visibility.userbot ? "Userbot" : null,
+73:                 cat.visibility.web ? "Web" : null
+74:             ]
+75:                 .filter(Boolean)
+76:                 .join("/") || "Hidden";
+77:             lines.push(`• ${cat.icon} **${cat.name}** (\`${cat.categoryId}\`) · Order \`${cat.order}\` · [${vis}]`);
+78:         }
+79:     }
+80: 
+81:     const buttons: ReturnType<typeof Button.inline>[][] = [
+82:         [
+83:             Button.inline("➕ Create Category", Buffer.from("catmgr:create")),
+84:             Button.inline("✏️ Edit / Manage", Buffer.from("catmgr:list:0"))
+85:         ],
+86:         [
+87:             Button.inline("⬅️ Back to Menu", Buffer.from("docmgr:menu")),
+88:             Button.inline("❌ Cancel", Buffer.from("panel:close"))
+89:         ]
+90:     ];
+91: 
+92:     return { text: lines.join("\n"), buttons };
+93: }
+94: 
+95: async function buildCategoryListView(page: number): Promise<{
+96:     text: string;
+97:     buttons: ReturnType<typeof Button.inline>[][];
+98: }> {
+99:     const categories = await CategoryService.listCategories({ includeDrafts: true });
+100:     const pageSize = 5;
+101:     const safePage = Math.max(0, page);
+102:     const slice = categories.slice(safePage * pageSize, (safePage + 1) * pageSize);
+103: 
+104:     const buttons: ReturnType<typeof Button.inline>[][] = slice.map((c) => [
+105:         Button.inline(`${c.icon} ${c.name} (${c.categoryId})`, Buffer.from(`catmgr:inspect:${c.categoryId}`))
+106:     ]);
+107: 
+108:     const nav: ReturnType<typeof Button.inline>[] = [];
+109:     if (safePage > 0) nav.push(Button.inline("⬅️ Prev", Buffer.from(`catmgr:list:${safePage - 1}`)));
+110:     if ((safePage + 1) * pageSize < categories.length) {
+111:         nav.push(Button.inline("Next ➡️", Buffer.from(`catmgr:list:${safePage + 1}`)));
+112:     }
+113:     if (nav.length > 0) buttons.push(nav);
+114: 
+115:     buttons.push([
+116:         Button.inline("⬅️ Back", Buffer.from("catmgr:home")),
+117:         Button.inline("❌ Cancel", Buffer.from("panel:close"))
+118:     ]);
+119: 
+120:     return {
+
+=== src/features/help/commands/command-panel.ts (1-120) ===
+1: import { Button } from "telegram/tl/custom/button";
+2: import { BotEvents } from "../../../telegram/bot/events";
+3: import { DmFlowCoordinator } from "../../../telegram/bot/flow-coordinator";
+4: import { ButtonRouter } from "../../../telegram/router/buttons";
+5: import { BotMessageContext } from "../../../telegram/types";
+6: import { editMenuMessage } from "../../menus/screens";
+7: import { CategoryService } from "../categories/category-service";
+8: import { canAccessDocumentationManager } from "../permissions/help-permissions";
+9: import { HelpPermissions } from "../permissions/help-permissions";
+10: import { HelpTargetAudience } from "../shared/types";
+11: import { CommandService, CreateCommandInput, normalizeCommandKey } from "./command-service";
+12: 
+13: interface CommandFlowState {
+14:     userId: string;
+15:     mode:
+16:         | "ADD_KEY"
+17:         | "ADD_NAME"
+18:         | "ADD_DESC"
+19:         | "ADD_SYNTAX"
+20:         | "ADD_ALIASES"
+21:         | "ADD_CATEGORY"
+22:         | "EDIT_FIELD"
+23:         | "VARIANT_INPUT"
+24:         | "SEARCH_QUERY";
+25:     targetCommandKey?: string;
+26:     editField?: string;
+27:     variantPlatform?: "bot" | "userbot";
+28:     draft?: Partial<CreateCommandInput>;
+29:     expiresAt: number;
+30: }
+31: 
+32: const commandFlows = new Map<string, CommandFlowState>();
+33: 
+34: export function clearCommandFlowForTest(userId?: string): void {
+35:     if (userId) commandFlows.delete(userId);
+36:     else commandFlows.clear();
+37: }
+38: 
+39: function setCommandFlow(state: Omit<CommandFlowState, "expiresAt">): void {
+40:     void DmFlowCoordinator.activate(state.userId, "command_panel");
+41:     commandFlows.set(state.userId, {
+42:         ...state,
+43:         expiresAt: Date.now() + 10 * 60 * 1000
+44:     });
+45: }
+46: 
+47: function getCommandFlow(userId: string): CommandFlowState | null {
+48:     const entry = commandFlows.get(userId);
+49:     if (!entry) return null;
+50:     if (Date.now() > entry.expiresAt) {
+51:         commandFlows.delete(userId);
+52:         return null;
+53:     }
+54:     return entry;
+55: }
+56: 
+57: export function buildCommandManagerMenuView(): {
+58:     text: string;
+59:     buttons: ReturnType<typeof Button.inline>[][];
+60: } {
+61:     const text = [
+62:         `1️⃣ **Command Manager**`,
+63:         `━━━━━━━━━━━━━━━━━━━━━━━━━━━━━`,
+64:         `Manage command documentation records independently from runtime code:`
+65:     ].join("\n");
+66: 
+67:     const buttons = [
+68:         [
+69:             Button.inline("➕ Add Command", Buffer.from("cmdmgr:add:start")),
+70:             Button.inline("✏️ Edit Command", Buffer.from("cmdmgr:browse:0"))
+71:         ],
+72:         [
+73:             Button.inline("🧩 Add Command Variant", Buffer.from("cmdmgr:browse:0")),
+74:             Button.inline("👁 Show / Hide in Help", Buffer.from("cmdmgr:browse:0"))
+75:         ],
+76:         [
+77:             Button.inline("📂 Move Command", Buffer.from("cmdmgr:browse:0")),
+78:             Button.inline("🗑 Delete / Restore", Buffer.from("cmdmgr:archived:0"))
+79:         ],
+80:         [Button.inline("🔎 Browse / Search Commands", Buffer.from("cmdmgr:search:prompt"))],
+81:         [
+82:             Button.inline("⬅️ Back to Menu", Buffer.from("docmgr:menu")),
+83:             Button.inline("❌ Cancel", Buffer.from("panel:close"))
+84:         ]
+85:     ];
+86: 
+87:     return { text, buttons };
+88: }
+89: 
+90: export async function buildCommandInspectView(commandKey: string): Promise<{
+91:     text: string;
+92:     buttons: ReturnType<typeof Button.inline>[][];
+93: }> {
+94:     const inspected = await CommandService.inspectCommand(commandKey);
+95:     if (!inspected) {
+96:         return {
+97:             text: `⚠️ Command \`${commandKey}\` not found.`,
+98:             buttons: [[Button.inline("⬅️ Back", Buffer.from("cmdmgr:home"))]]
+99:         };
+100:     }
+101: 
+102:     const { command: c, runtime } = inspected;
+103:     const visText = `Bot ${c.visibility.bot ? "✅" : "❌"} | Userbot ${c.visibility.userbot ? "✅" : "❌"} | Web ${c.visibility.web ? "✅" : "❌"}`;
+104:     const aliasesText = c.aliases.length > 0 ? c.aliases.map((a) => `\`${a}\``).join(", ") : "_None_";
+105: 
+106:     const lines = [
+107:         `📘 **Command: ${c.commandName}** (\`${c.commandKey}\`)`,
+108:         `━━━━━━━━━━━━━━━━━━━━━━━━━━━━━`,
+109:         `• **Documentation Status:** \`${c.status}\` (v${c.version})`,
+110:         `• **Runtime Availability:** ${runtime.summaryLabel}`,
+111:         `• **Category:** \`${c.categoryId}\``,
+112:         `• **Audience:** \`${c.targetAudience}\``,
+113:         `• **Primary Syntax:** \`${c.syntax}\``,
+114:         `• **Aliases:** ${aliasesText}`,
+115:         `• **Required Permission:** \`${c.requiredPermissions}\``,
+116:         `• **Help Visibility:** ${visText}`,
+117:         `• **Description:** ${c.shortDescription}`
+118:     ];
+119: 
+120:     if (c.platformVariants?.bot) {
+
+=== src/features/help/guides/guide-panel.ts (1-120) ===
+1: import { Button } from "telegram/tl/custom/button";
+2: import { BotEvents } from "../../../telegram/bot/events";
+3: import { DmFlowCoordinator } from "../../../telegram/bot/flow-coordinator";
+4: import { ButtonRouter } from "../../../telegram/router/buttons";
+5: import { BotMessageContext } from "../../../telegram/types";
+6: import { editMenuMessage } from "../../menus/screens";
+7: import { canAccessDocumentationManager } from "../permissions/help-permissions";
+8: import { HelpPermissions } from "../permissions/help-permissions";
+9: import { GuideBlockType, HelpPlatform } from "../shared/types";
+10: import {
+11:     GUIDE_BLOCK_TYPES,
+12:     GuideService,
+13:     normalizeGuideId
+14: } from "./guide-service";
+15: 
+16: interface GuideFlowState {
+17:     userId: string;
+18:     mode:
+19:         | "CREATE_ID"
+20:         | "CREATE_TITLE"
+21:         | "CREATE_INTRO"
+22:         | "CREATE_CMD"
+23:         | "ADD_BLOCK_CONTENT"
+24:         | "EDIT_BLOCK_CONTENT";
+25:     targetGuideId?: string;
+26:     targetBlockId?: string;
+27:     blockType?: GuideBlockType;
+28:     draftId?: string;
+29:     draftTitle?: string;
+30:     draftIntro?: string;
+31:     expiresAt: number;
+32: }
+33: 
+34: const guideFlows = new Map<string, GuideFlowState>();
+35: 
+36: export function clearGuideFlowForTest(userId?: string): void {
+37:     if (userId) guideFlows.delete(userId);
+38:     else guideFlows.clear();
+39: }
+40: 
+41: function setGuideFlow(state: Omit<GuideFlowState, "expiresAt">): void {
+42:     void DmFlowCoordinator.activate(state.userId, "guide_panel");
+43:     guideFlows.set(state.userId, {
+44:         ...state,
+45:         expiresAt: Date.now() + 10 * 60 * 1000
+46:     });
+47: }
+48: 
+49: function getGuideFlow(userId: string): GuideFlowState | null {
+50:     const entry = guideFlows.get(userId);
+51:     if (!entry) return null;
+52:     if (Date.now() > entry.expiresAt) {
+53:         guideFlows.delete(userId);
+54:         return null;
+55:     }
+56:     return entry;
+57: }
+58: 
+59: export async function buildGuideEditorHomeView(): Promise<{
+60:     text: string;
+61:     buttons: ReturnType<typeof Button.inline>[][];
+62: }> {
+63:     const list = await GuideService.listGuides({ includeDrafts: true, page: 0, pageSize: 6 });
+64:     const text = [
+65:         `3️⃣ **Guide Editor — Structured Block Builder**`,
+66:         `━━━━━━━━━━━━━━━━━━━━━━━━━━━━━`,
+67:         `• **Active Guides (Draft & Published):** \`${list.total}\``,
+68:         `• **Supported Block Types:** \`${GUIDE_BLOCK_TYPES.length}\` structured types (Steps, Code, Media, Notes, Warnings, FAQs, Tutorials)`
+69:     ].join("\n");
+70: 
+71:     const buttons = [
+72:         [
+73:             Button.inline("➕ Create Guide", Buffer.from("guidemgr:create")),
+74:             Button.inline("📂 Edit / Manage Guides", Buffer.from("guidemgr:list:0"))
+75:         ],
+76:         [
+77:             Button.inline("⬅️ Back to Menu", Buffer.from("docmgr:menu")),
+78:             Button.inline("❌ Cancel", Buffer.from("panel:close"))
+79:         ]
+80:     ];
+81: 
+82:     return { text, buttons };
+83: }
+84: 
+85: export async function buildGuideInspectView(guideId: string): Promise<{
+86:     text: string;
+87:     buttons: ReturnType<typeof Button.inline>[][];
+88: }> {
+89:     const guide = await GuideService.getGuide(guideId);
+90:     if (!guide) {
+91:         return {
+92:             text: `⚠️ Guide \`${guideId}\` not found.`,
+93:             buttons: [[Button.inline("⬅️ Back", Buffer.from("guidemgr:home"))]]
+94:         };
+95:     }
+96: 
+97:     const blockLines =
+98:         guide.blocks.length === 0
+99:             ? ["• _No content blocks added yet. Tap Add Block below._"]
+100:             : guide.blocks.map((b, idx) => {
+101:                   const meta = GUIDE_BLOCK_TYPES.find((m) => m.type === b.type);
+102:                   const platTag =
+103:                       b.platforms && b.platforms.length > 0 ? ` [${b.platforms.join("/")}]` : "";
+104:                   return `${idx + 1}. ${meta?.icon || "•"} **${b.type}**${platTag} (\`${b.blockId}\`): ${b.title || b.content.slice(0, 32)}`;
+105:               });
+106: 
+107:     const text = [
+108:         `📝 **Guide: ${guide.title}** (\`${guide.guideId}\`)`,
+109:         `━━━━━━━━━━━━━━━━━━━━━━━━━━━━━`,
+110:         `• **Status:** \`${guide.status}\` (v${guide.version})`,
+111:         `• **Linked Command:** ${guide.relatedCommandKey ? `\`${guide.relatedCommandKey}\`` : "_None_"}`,
+112:         `• **Content Blocks (\`${guide.blocks.length}\`):**`,
+113:         ...blockLines
+114:     ].join("\n");
+115: 
+116:     const buttons = [
+117:         [
+118:             Button.inline("➕ Add Block", Buffer.from(`guidemgr:addblk:${guide.guideId}`)),
+119:             Button.inline("🧱 Manage Blocks", Buffer.from(`guidemgr:blocks:${guide.guideId}`))
+120:         ],
+
+=== src/features/help/media/media-panel.ts (1-120) ===
+1: import { Button } from "telegram/tl/custom/button";
+2: import { BotEvents } from "../../../telegram/bot/events";
+3: import { DmFlowCoordinator } from "../../../telegram/bot/flow-coordinator";
+4: import { ButtonRouter } from "../../../telegram/router/buttons";
+5: import { BotMessageContext } from "../../../telegram/types";
+6: import { editMenuMessage } from "../../menus/screens";
+7: import { HelpPermissions } from "../permissions/help-permissions";
+8: import {
+9:     extractTelegramMediaAsset,
+10:     MediaService,
+11:     normalizeMediaId
+12: } from "./media-service";
+13: 
+14: interface MediaFlowState {
+15:     userId: string;
+16:     mode: "UPLOAD_ASSET" | "RENAME" | "EDIT_DESC" | "SET_WEB_URL" | "ATTACH_GUIDE";
+17:     targetMediaId?: string;
+18:     expiresAt: number;
+19: }
+20: 
+21: const mediaFlows = new Map<string, MediaFlowState>();
+22: 
+23: export function clearMediaFlowForTest(userId?: string): void {
+24:     if (userId) mediaFlows.delete(userId);
+25:     else mediaFlows.clear();
+26: }
+27: 
+28: function setMediaFlow(state: Omit<MediaFlowState, "expiresAt">): void {
+29:     void DmFlowCoordinator.activate(state.userId, "media_panel");
+30:     mediaFlows.set(state.userId, {
+31:         ...state,
+32:         expiresAt: Date.now() + 10 * 60 * 1000
+33:     });
+34: }
+35: 
+36: function getMediaFlow(userId: string): MediaFlowState | null {
+37:     const entry = mediaFlows.get(userId);
+38:     if (!entry) return null;
+39:     if (Date.now() > entry.expiresAt) {
+40:         mediaFlows.delete(userId);
+41:         return null;
+42:     }
+43:     return entry;
+44: }
+45: 
+46: export async function buildMediaLibraryHomeView(): Promise<{
+47:     text: string;
+48:     buttons: ReturnType<typeof Button.inline>[][];
+49: }> {
+50:     const list = await MediaService.listMedia({ page: 0, pageSize: 5 });
+51:     const text = [
+52:         `4️⃣ **Media Library**`,
+53:         `━━━━━━━━━━━━━━━━━━━━━━━━━━━━━`,
+54:         `• **Total Registered Assets:** \`${list.total}\``,
+55:         `• **Supported Types:** Images, Videos, GIFs, Attachments & Web URLs`,
+56:         `• **Platform References:** Bot API \`file_id\` & Userbot MTProto stored separately`
+57:     ].join("\n");
+58: 
+59:     const buttons = [
+60:         [
+61:             Button.inline("⬆️ Upload Media", Buffer.from("mediamgr:upload")),
+62:             Button.inline("📂 Browse Media", Buffer.from("mediamgr:list:0"))
+63:         ],
+64:         [Button.inline("🧹 Find Unused Media", Buffer.from("mediamgr:unused"))],
+65:         [
+66:             Button.inline("⬅️ Back to Menu", Buffer.from("docmgr:menu")),
+67:             Button.inline("❌ Cancel", Buffer.from("panel:close"))
+68:         ]
+69:     ];
+70: 
+71:     return { text, buttons };
+72: }
+73: 
+74: export async function buildMediaInspectView(mediaId: string): Promise<{
+75:     text: string;
+76:     buttons: ReturnType<typeof Button.inline>[][];
+77: }> {
+78:     const media = await MediaService.getMedia(mediaId);
+79:     if (!media) {
+80:         return {
+81:             text: `⚠️ Media asset \`${mediaId}\` not found.`,
+82:             buttons: [[Button.inline("⬅️ Back", Buffer.from("mediamgr:home"))]]
+83:         };
+84:     }
+85: 
+86:     const refs = await MediaService.getMediaReferences(media.mediaId);
+87:     const text = [
+88:         `🖼️ **Media Asset: ${media.name}** (\`${media.mediaId}\`)`,
+89:         `━━━━━━━━━━━━━━━━━━━━━━━━━━━━━`,
+90:         `• **Type:** \`${media.assetType}\``,
+91:         `• **Description:** ${media.description || "_None_"}`,
+92:         `• **Bot Reference:** ${media.botFileId || media.botFileRef ? "✅ Stored" : "⚪ Not Set"}`,
+93:         `• **Userbot MTProto Ref:** ${media.userbotFileRef ? "✅ Stored" : "⚪ Not Set"}`,
+94:         `• **Web URL:** ${media.webUrl ? `\`${media.webUrl}\`` : "⚪ Not Set"}`,
+95:         `• **Referenced By:** \`${refs.guideIds.length}\` guides, \`${refs.tutorialIds.length}\` tutorials`
+96:     ].join("\n");
+97: 
+98:     const buttons = [
+99:         [
+100:             Button.inline("✏️ Rename", Buffer.from(`mediamgr:rename:${media.mediaId}`)),
+101:             Button.inline("📝 Description", Buffer.from(`mediamgr:desc:${media.mediaId}`))
+102:         ],
+103:         [
+104:             Button.inline("🌐 Set Web URL", Buffer.from(`mediamgr:setweb:${media.mediaId}`)),
+105:             Button.inline("🔗 Attach to Guide", Buffer.from(`mediamgr:attachguide:${media.mediaId}`))
+106:         ],
+107:         [Button.inline("🗑 Remove Media", Buffer.from(`mediamgr:delconfirm:${media.mediaId}`))],
+108:         [
+109:             Button.inline("⬅️ Media List", Buffer.from("mediamgr:list:0")),
+110:             Button.inline("❌ Cancel", Buffer.from("panel:close"))
+111:         ]
+112:     ];
+113: 
+114:     return { text, buttons };
+115: }
+116: 
+117: export async function handleMediaInput(ctx: BotMessageContext): Promise<boolean> {
+118:     if (!ctx.isPrivateChat) return false;
+119:     const flow = getMediaFlow(ctx.senderId);
+120:     if (!flow) return false;
+
+=== src/features/help/publishing/publishing-panel.ts (1-120) ===
+1: import { Button } from "telegram/tl/custom/button";
+2: import { BotEvents } from "../../../telegram/bot/events";
+3: import { DmFlowCoordinator } from "../../../telegram/bot/flow-coordinator";
+4: import { ButtonRouter } from "../../../telegram/router/buttons";
+5: import { BotMessageContext } from "../../../telegram/types";
+6: import { formatLastConnectTimestamp } from "../../login/session-timestamp";
+7: import { editMenuMessage } from "../../menus/screens";
+8: import { HelpPermissions, isRootOwner } from "../permissions/help-permissions";
+9: import { getHelpCollections } from "../shared/collections";
+10: import { ALL_HELP_PERMISSIONS, HelpPermission, RevisionEntityType } from "../shared/types";
+11: import { RevisionService } from "./revision-service";
+12: 
+13: interface PublishingFlowState {
+14:     userId: string;
+15:     mode: "GRANT_ADMIN_ID" | "VIS_LOOKUP";
+16:     draftTargetAdminId?: string;
+17:     draftEntityType?: RevisionEntityType;
+18:     expiresAt: number;
+19: }
+20: 
+21: const publishingFlows = new Map<string, PublishingFlowState>();
+22: 
+23: export function clearPublishingFlowForTest(userId?: string): void {
+24:     if (userId) publishingFlows.delete(userId);
+25:     else publishingFlows.clear();
+26: }
+27: 
+28: export async function buildPlatformVisibilityHomeView(): Promise<{
+29:     text: string;
+30:     buttons: ReturnType<typeof Button.inline>[][];
+31: }> {
+32:     const cols = getHelpCollections();
+33:     const [cmdCount, catCount, guideCount, tutCount] = await Promise.all([
+34:         cols.commands.countDocuments({ status: { $ne: "ARCHIVED" } }).catch(() => 0),
+35:         cols.categories.countDocuments({ status: { $ne: "ARCHIVED" } }).catch(() => 0),
+36:         cols.guides.countDocuments({ status: { $ne: "ARCHIVED" } }).catch(() => 0),
+37:         cols.tutorials.countDocuments({ status: { $ne: "ARCHIVED" } }).catch(() => 0)
+38:     ]);
+39: 
+40:     const text = [
+41:         `8️⃣ **Platform Visibility Control**`,
+42:         `━━━━━━━━━━━━━━━━━━━━━━━━━━━━━`,
+43:         `Control independently where each Command, Category, Guide, or Tutorial appears (**Telegram Bot**, **Telegram Userbot**, or **Help Website**):`,
+44:         ``,
+45:         `• **Commands:** \`${cmdCount}\` | **Categories:** \`${catCount}\``,
+46:         `• **Guides:** \`${guideCount}\` | **Tutorials:** \`${tutCount}\``
+47:     ].join("\n");
+48: 
+49:     const buttons = [
+50:         [
+51:             Button.inline("📘 Command Visibility", Buffer.from("vismgr:pick:command")),
+52:             Button.inline("🗂 Category Visibility", Buffer.from("vismgr:pick:category"))
+53:         ],
+54:         [
+55:             Button.inline("📖 Guide Visibility", Buffer.from("vismgr:pick:guide")),
+56:             Button.inline("🎓 Tutorial Visibility", Buffer.from("vismgr:pick:tutorial"))
+57:         ],
+58:         [
+59:             Button.inline("⬅️ Back to Menu", Buffer.from("docmgr:menu")),
+60:             Button.inline("❌ Cancel", Buffer.from("panel:close"))
+61:         ]
+62:     ];
+63: 
+64:     return { text, buttons };
+65: }
+66: 
+67: export async function buildEntityVisibilityView(
+68:     entityType: RevisionEntityType,
+69:     entityId: string
+70: ): Promise<{
+71:     text: string;
+72:     buttons: ReturnType<typeof Button.inline>[][];
+73: }> {
+74:     const cols = getHelpCollections();
+75:     let doc: any = null;
+76:     if (entityType === "command") doc = await cols.commands.findOne({ commandKey: entityId });
+77:     else if (entityType === "category") doc = await cols.categories.findOne({ categoryId: entityId });
+78:     else if (entityType === "guide") doc = await cols.guides.findOne({ guideId: entityId });
+79:     else if (entityType === "tutorial") doc = await cols.tutorials.findOne({ tutorialId: entityId });
+80: 
+81:     if (!doc) {
+82:         return {
+83:             text: `⚠️ ${entityType} \`${entityId}\` not found.`,
+84:             buttons: [[Button.inline("⬅️ Back", Buffer.from("vismgr:home"))]]
+85:         };
+86:     }
+87: 
+88:     const vis = doc.visibility || { bot: true, userbot: true, web: true };
+89:     const text = [
+90:         `🌐 **Visibility: ${entityType}:\`${entityId}\`**`,
+91:         `━━━━━━━━━━━━━━━━━━━━━━━━━━━━━`,
+92:         `• **Publication Status:** \`${doc.status}\``,
+93:         `• **Telegram Bot:** ${vis.bot ? "🟢 Visible" : "⚪ Hidden"}`,
+94:         `• **Telegram Userbot:** ${vis.userbot ? "🟢 Visible" : "⚪ Hidden"}`,
+95:         `• **Help Center Website:** ${vis.web ? "🟢 Visible" : "⚪ Hidden"}`
+96:     ].join("\n");
+97: 
+98:     const buttons = [
+99:         [
+100:             Button.inline(
+101:                 `${vis.bot ? "🟢" : "⚪"} Toggle Bot`,
+102:                 Buffer.from(`vismgr:toggle:${entityType}:${entityId}:bot`)
+103:             ),
+104:             Button.inline(
+105:                 `${vis.userbot ? "🟢" : "⚪"} Toggle Userbot`,
+106:                 Buffer.from(`vismgr:toggle:${entityType}:${entityId}:userbot`)
+107:             )
+108:         ],
+109:         [
+110:             Button.inline(
+111:                 `${vis.web ? "🟢" : "⚪"} Toggle Website`,
+112:                 Buffer.from(`vismgr:toggle:${entityType}:${entityId}:web`)
+113:             )
+114:         ],
+115:         [
+116:             Button.inline("⬅️ Visibility Home", Buffer.from("vismgr:home")),
+117:             Button.inline("❌ Cancel", Buffer.from("panel:close"))
+118:         ]
+119:     ];
+120: 
+
+=== src/features/help/search/search-panel.ts (1-120) ===
+1: import { Button } from "telegram/tl/custom/button";
+2: import { BotEvents } from "../../../telegram/bot/events";
+3: import { DmFlowCoordinator } from "../../../telegram/bot/flow-coordinator";
+4: import { ButtonRouter } from "../../../telegram/router/buttons";
+5: import { BotMessageContext } from "../../../telegram/types";
+6: import { editMenuMessage } from "../../menus/screens";
+7: import { HelpPlatform } from "../shared/types";
+8: import { canAccessDocumentationManager } from "../permissions/help-permissions";
+9: import { SearchService } from "./search-service";
+10: 
+11: interface PanelSearchFlow {
+12:     userId: string;
+13:     platform: HelpPlatform;
+14:     expiresAt: number;
+15: }
+16: 
+17: const panelSearchFlows = new Map<string, PanelSearchFlow>();
+18: 
+19: export async function buildSearchDiscoveryPanelView(): Promise<{
+20:     text: string;
+21:     buttons: ReturnType<typeof Button.inline>[][];
+22: }> {
+23:     const diag = await SearchService.getSearchIndexDiagnostics();
+24:     const text = [
+25:         `7️⃣ **Search & Discovery Diagnostics**`,
+26:         `━━━━━━━━━━━━━━━━━━━━━━━━━━━━━`,
+27:         `• **Active Cache Version:** \`v${diag.cacheVersion}\``,
+28:         `• **Indexed Published Commands:** \`${diag.publishedCommands}\``,
+29:         `• **Indexed Published Guides:** \`${diag.publishedGuides}\``,
+30:         `• **Indexed Published Categories:** \`${diag.publishedCategories}\``,
+31:         `• **Indexed Published Tutorials:** \`${diag.publishedTutorials}\``,
+32:         ``,
+33:         `Test live public search visibility across Bot, Userbot, or Website:`
+34:     ].join("\n");
+35: 
+36:     const buttons = [
+37:         [
+38:             Button.inline("🔎 Test Bot Search", Buffer.from("searchmgr:test:bot")),
+39:             Button.inline("🔎 Test Userbot Search", Buffer.from("searchmgr:test:userbot"))
+40:         ],
+41:         [Button.inline("🔎 Test Website Search", Buffer.from("searchmgr:test:web"))],
+42:         [
+43:             Button.inline("⬅️ Back to Menu", Buffer.from("docmgr:menu")),
+44:             Button.inline("❌ Cancel", Buffer.from("panel:close"))
+45:         ]
+46:     ];
+47: 
+48:     return { text, buttons };
+49: }
+50: 
+51: export async function handleAdminSearchTestInput(ctx: BotMessageContext): Promise<boolean> {
+52:     if (!ctx.isPrivateChat) return false;
+53:     const flow = panelSearchFlows.get(ctx.senderId);
+54:     if (!flow) return false;
+55:     if (Date.now() > flow.expiresAt) {
+56:         panelSearchFlows.delete(ctx.senderId);
+57:         return false;
+58:     }
+59: 
+60:     panelSearchFlows.delete(ctx.senderId);
+61:     const raw = ctx.rawText.trim();
+62:     if (raw.toLowerCase() === "/cancel") {
+63:         await ctx.bot.sendMessage(ctx.replyTarget, { message: "❌ Search test cancelled." });
+64:         return true;
+65:     }
+66: 
+67:     const res = await SearchService.search({
+68:         query: raw,
+69:         platform: flow.platform,
+70:         languageCode: "en",
+71:         actorRole: "USER",
+72:         actorId: ctx.senderId
+73:     });
+74: 
+75:     const lines = [
+76:         `🔎 **Search Test (${flow.platform.toUpperCase()}) for \`${raw}\`**`,
+77:         `• **Public Commands Matched:** \`${res.totalCommands}\``,
+78:         `• **Public Guides Matched:** \`${res.totalGuides}\``,
+79:         ``,
+80:         ...res.commands.map((c) => `• \`${c.syntax}\` — **${c.commandName}**: ${c.shortDescription}`)
+81:     ];
+82: 
+83:     await ctx.bot.sendMessage(ctx.replyTarget, {
+84:         message: lines.join("\n"),
+85:         buttons: [[Button.inline("⬅️ Back to Search & Discovery", Buffer.from("searchmgr:home"))]]
+86:     });
+87:     return true;
+88: }
+89: 
+90: export function registerSearchPanelHandlers(): void {
+91:     DmFlowCoordinator.register("search_panel", (uid) => {
+92:         if (uid) panelSearchFlows.delete(uid);
+93:         else panelSearchFlows.clear();
+94:     });
+95:     BotEvents.registerInterceptor(handleAdminSearchTestInput);
+96: 
+97:     ButtonRouter.registerPrefix("searchmgr:", async (ctx) => {
+98:         if (!(await canAccessDocumentationManager(ctx.userId))) { if (typeof ctx.event?.answer === "function") await ctx.event.answer({ message: "⛔ Documentation access required.", alert: true }).catch(() => {}); return; }
+99:         if (ctx.data === "searchmgr:home") {
+100:             panelSearchFlows.delete(ctx.userId);
+101:             const view = await buildSearchDiscoveryPanelView();
+102:             await editMenuMessage(ctx.event, ctx.bot, view.text, view.buttons);
+103:             return;
+104:         }
+105: 
+106:         if (ctx.data.startsWith("searchmgr:test:")) {
+107:             const plat = ctx.data.slice("searchmgr:test:".length) as HelpPlatform;
+108:             panelSearchFlows.set(ctx.userId, {
+109:                 userId: ctx.userId,
+110:                 platform: plat,
+111:                 expiresAt: Date.now() + 5 * 60 * 1000
+112:             });
+113:             await editMenuMessage(
+114:                 ctx.event,
+115:                 ctx.bot,
+116:                 `🔎 Send a test search keyword to simulate public **${plat.toUpperCase()}** user search:`,
+117:                 [[Button.inline("❌ Cancel", Buffer.from("searchmgr:home"))]]
+118:             );
+119:         }
+120:     });
+
+=== src/features/help/translations/translation-panel.ts (1-120) ===
+1: import { Button } from "telegram/tl/custom/button";
+2: import { BotEvents } from "../../../telegram/bot/events";
+3: import { DmFlowCoordinator } from "../../../telegram/bot/flow-coordinator";
+4: import { ButtonRouter } from "../../../telegram/router/buttons";
+5: import { BotMessageContext } from "../../../telegram/types";
+6: import { editMenuMessage } from "../../menus/screens";
+7: import { HelpPermissions } from "../permissions/help-permissions";
+8: import { TranslationEntityType } from "../shared/types";
+9: import { normalizeLanguageCode, TranslationService } from "./translation-service";
+10: 
+11: interface TranslationFlowState {
+12:     userId: string;
+13:     mode: "ADD_LANG" | "EDIT_LANG_NAME" | "UPSERT_TRANSLATION" | "PREVIEW_TRANSLATION";
+14:     targetLangCode?: string;
+15:     expiresAt: number;
+16: }
+17: 
+18: const translationFlows = new Map<string, TranslationFlowState>();
+19: 
+20: export function clearTranslationFlowForTest(userId?: string): void {
+21:     if (userId) translationFlows.delete(userId);
+22:     else translationFlows.clear();
+23: }
+24: 
+25: function setTranslationFlow(state: Omit<TranslationFlowState, "expiresAt">): void {
+26:     void DmFlowCoordinator.activate(state.userId, "translation_panel");
+27:     translationFlows.set(state.userId, {
+28:         ...state,
+29:         expiresAt: Date.now() + 10 * 60 * 1000
+30:     });
+31: }
+32: 
+33: function getTranslationFlow(userId: string): TranslationFlowState | null {
+34:     const entry = translationFlows.get(userId);
+35:     if (!entry) return null;
+36:     if (Date.now() > entry.expiresAt) {
+37:         translationFlows.delete(userId);
+38:         return null;
+39:     }
+40:     return entry;
+41: }
+42: 
+43: export async function buildLanguageManagerHomeView(): Promise<{
+44:     text: string;
+45:     buttons: ReturnType<typeof Button.inline>[][];
+46: }> {
+47:     const langs = await TranslationService.listLanguages();
+48:     const langLines = langs.map(
+49:         (l) =>
+50:             `• ${l.enabled ? "🟢" : "⚪"} **${l.name}** (${l.nativeName}) — \`${l.code}\`${l.isDefault ? " [Default]" : ""}`
+51:     );
+52: 
+53:     const text = [
+54:         `5️⃣ **Language & Translation Manager**`,
+55:         `━━━━━━━━━━━━━━━━━━━━━━━━━━━━━`,
+56:         `• **Configured Languages:** \`${langs.length}\``,
+57:         `• **Fallback Policy:** English (\`en\`) automatic fallback for missing fields`,
+58:         ``,
+59:         ...langLines
+60:     ].join("\n");
+61: 
+62:     const buttons = [
+63:         [
+64:             Button.inline("➕ Add Language", Buffer.from("langmgr:add")),
+65:             Button.inline("⚙️ Enable / Edit Langs", Buffer.from("langmgr:langs"))
+66:         ],
+67:         [
+68:             Button.inline("✏️ Manage Translations", Buffer.from("langmgr:edit:start")),
+69:             Button.inline("📊 Completion Status", Buffer.from("langmgr:status"))
+70:         ],
+71:         [
+72:             Button.inline("⚠️ Missing Translations", Buffer.from("langmgr:missing")),
+73:             Button.inline("👁 Preview Translation", Buffer.from("langmgr:preview:start"))
+74:         ],
+75:         [
+76:             Button.inline("⬅️ Back to Menu", Buffer.from("docmgr:menu")),
+77:             Button.inline("❌ Cancel", Buffer.from("panel:close"))
+78:         ]
+79:     ];
+80: 
+81:     return { text, buttons };
+82: }
+83: 
+84: export async function handleTranslationInput(ctx: BotMessageContext): Promise<boolean> {
+85:     if (!ctx.isPrivateChat) return false;
+86:     const flow = getTranslationFlow(ctx.senderId);
+87:     if (!flow) return false;
+88: 
+89:     const raw = ctx.rawText.trim();
+90:     if (raw.toLowerCase() === "/cancel") {
+91:         translationFlows.delete(ctx.senderId);
+92:         await ctx.bot.sendMessage(ctx.replyTarget, { message: "❌ Language manager action cancelled." });
+93:         return true;
+94:     }
+95: 
+96:     try {
+97:         if (flow.mode === "ADD_LANG") {
+98:             const parts = raw.split("|").map((p) => p.trim());
+99:             if (parts.length < 2) {
+100:                 await ctx.bot.sendMessage(ctx.replyTarget, {
+101:                     message: "⚠️ Format: `<code> | <English Name> | <Native Name>` (e.g., `hi | Hindi | हिन्दी`)."
+102:                 });
+103:                 return true;
+104:             }
+105:             translationFlows.delete(ctx.senderId);
+106:             await TranslationService.addLanguage(
+107:                 { userId: ctx.senderId, name: ctx.senderFirstName },
+108:                 { code: parts[0], name: parts[1], nativeName: parts[2] || parts[1] }
+109:             );
+110:             const home = await buildLanguageManagerHomeView();
+111:             await ctx.bot.sendMessage(ctx.replyTarget, {
+112:                 message: `✅ **Language \`${normalizeLanguageCode(parts[0])}\` Added!**\n\n${home.text}`,
+113:                 buttons: home.buttons
+114:             });
+115:             return true;
+116:         }
+117: 
+118:         if (flow.mode === "EDIT_LANG_NAME" && flow.targetLangCode) {
+119:             const code = flow.targetLangCode;
+120:             const parts = raw.split("|").map((p) => p.trim());
+
+=== src/features/help/tutorials/tutorial-panel.ts (1-120) ===
+1: import { Button } from "telegram/tl/custom/button";
+2: import { BotEvents } from "../../../telegram/bot/events";
+3: import { DmFlowCoordinator } from "../../../telegram/bot/flow-coordinator";
+4: import { ButtonRouter } from "../../../telegram/router/buttons";
+5: import { BotMessageContext } from "../../../telegram/types";
+6: import { editMenuMessage } from "../../menus/screens";
+7: import { HelpPermissions } from "../permissions/help-permissions";
+8: import { TutorialKind, TutorialQuizOption } from "../shared/types";
+9: import {
+10:     normalizeTutorialId,
+11:     TutorialService
+12: } from "./tutorial-service";
+13: 
+14: interface TutorialFlowState {
+15:     userId: string;
+16:     mode:
+17:         | "CREATE_ID"
+18:         | "CREATE_TITLE"
+19:         | "CREATE_SUMMARY"
+20:         | "CREATE_CMD"
+21:         | "ADD_STEP_TEXT"
+22:         | "ADD_STEP_QUIZ";
+23:     targetTutorialId?: string;
+24:     draftId?: string;
+25:     draftTitle?: string;
+26:     draftSummary?: string;
+27:     draftKind?: TutorialKind;
+28:     expiresAt: number;
+29: }
+30: 
+31: const tutorialFlows = new Map<string, TutorialFlowState>();
+32: 
+33: export function clearTutorialFlowForTest(userId?: string): void {
+34:     if (userId) tutorialFlows.delete(userId);
+35:     else tutorialFlows.clear();
+36: }
+37: 
+38: function setTutorialFlow(state: Omit<TutorialFlowState, "expiresAt">): void {
+39:     void DmFlowCoordinator.activate(state.userId, "tutorial_panel");
+40:     tutorialFlows.set(state.userId, {
+41:         ...state,
+42:         expiresAt: Date.now() + 10 * 60 * 1000
+43:     });
+44: }
+45: 
+46: function getTutorialFlow(userId: string): TutorialFlowState | null {
+47:     const entry = tutorialFlows.get(userId);
+48:     if (!entry) return null;
+49:     if (Date.now() > entry.expiresAt) {
+50:         tutorialFlows.delete(userId);
+51:         return null;
+52:     }
+53:     return entry;
+54: }
+55: 
+56: export async function buildTutorialManagerHomeView(): Promise<{
+57:     text: string;
+58:     buttons: ReturnType<typeof Button.inline>[][];
+59: }> {
+60:     const list = await TutorialService.listTutorials({ includeDrafts: true, page: 0, pageSize: 6 });
+61:     const text = [
+62:         `6️⃣ **Interactive Tutorials & Video Guides Manager**`,
+63:         `━━━━━━━━━━━━━━━━━━━━━━━━━━━━━`,
+64:         `• **Active Tutorials (Draft & Published):** \`${list.total}\``,
+65:         `• **Supported Formats:** Step-by-Step, Interactive Quiz, Video + Written Guide, Feature Workflow`
+66:     ].join("\n");
+67: 
+68:     const buttons = [
+69:         [
+70:             Button.inline("➕ Create Tutorial", Buffer.from("tutmgr:create")),
+71:             Button.inline("📂 Manage Tutorials", Buffer.from("tutmgr:list:0"))
+72:         ],
+73:         [
+74:             Button.inline("⬅️ Back to Menu", Buffer.from("docmgr:menu")),
+75:             Button.inline("❌ Cancel", Buffer.from("panel:close"))
+76:         ]
+77:     ];
+78: 
+79:     return { text, buttons };
+80: }
+81: 
+82: export async function buildTutorialInspectView(tutorialId: string): Promise<{
+83:     text: string;
+84:     buttons: ReturnType<typeof Button.inline>[][];
+85: }> {
+86:     const tut = await TutorialService.getTutorial(tutorialId);
+87:     if (!tut) {
+88:         return {
+89:             text: `⚠️ Tutorial \`${tutorialId}\` not found.`,
+90:             buttons: [[Button.inline("⬅️ Back", Buffer.from("tutmgr:home"))]]
+91:         };
+92:     }
+93: 
+94:     const stepLines =
+95:         tut.steps.length === 0
+96:             ? ["• _No steps added yet. Add a content step or quiz checkpoint below._"]
+97:             : tut.steps.map((s) => {
+98:                   const badge = s.isQuiz ? "❓ [Quiz]" : s.mediaId ? "🎥 [Media]" : "📘 [Step]";
+99:                   return `${s.order}. ${badge} **${s.title}** (\`${s.stepId}\`)`;
+100:               });
+101: 
+102:     const text = [
+103:         `🎓 **Tutorial: ${tut.title}** (\`${tut.tutorialId}\`)`,
+104:         `━━━━━━━━━━━━━━━━━━━━━━━━━━━━━`,
+105:         `• **Kind:** \`${tut.kind}\` | **Status:** \`${tut.status}\` (v${tut.version})`,
+106:         `• **Summary:** ${tut.summary}`,
+107:         `• **Linked Command:** ${tut.relatedCommandKey ? `\`${tut.relatedCommandKey}\`` : "_None_"}`,
+108:         `• **Steps (\`${tut.steps.length}\`):**`,
+109:         ...stepLines
+110:     ].join("\n");
+111: 
+112:     const buttons = [
+113:         [
+114:             Button.inline("➕ Add Content Step", Buffer.from(`tutmgr:addstep:${tut.tutorialId}`)),
+115:             Button.inline("❓ Add Quiz Step", Buffer.from(`tutmgr:addquiz:${tut.tutorialId}`))
+116:         ],
+117:         [
+118:             Button.inline("🧱 Reorder / Delete Steps", Buffer.from(`tutmgr:steps:${tut.tutorialId}`)),
+119:             Button.inline("🚀 Validate & Publish", Buffer.from(`tutmgr:publish:${tut.tutorialId}`))
+120:         ],
+
+=== src/features/panel/control/owner-panel.ts (1-120) ===
+1: import { Button } from "telegram/tl/custom/button";
+2: import { ENV } from "../../../config/env";
+3: import { ResourceManager } from "../../../core/resources";
+4: import { probeAllDatabases } from "../../../data";
+5: import { SpeedEngine } from "../../../speed/engine";
+6: import { BotEvents } from "../../../telegram/bot/events";
+7: import { ButtonRouter } from "../../../telegram/router/buttons";
+8: import { UserAccounts } from "../../../telegram/user/accounts";
+9: import { HelpPermissions, isRootOwner } from "../../help/permissions/help-permissions";
+10: import { fetchDocumentationDashboardStats } from "../../help/shared/stats";
+11: import { editMenuMessage } from "../../menus/screens";
+12: import { getDmStartConfig } from "../dmui.storage";
+13: import {
+14:     buildDocManagerDashboardView,
+15:     canAccessDocumentationManager
+16: } from "../views/doc-manager";
+17: 
+18: export function buildOwnerPanelMainMenu(): {
+19:     text: string;
+20:     buttons: ReturnType<typeof Button.inline>[][];
+21: } {
+22:     const text = [
+23:         `👑 **Samosa Owner Control Panel**`,
+24:         `━━━━━━━━━━━━━━━━━━━━━━━━━━━━━`,
+25:         `Select a control module below:`
+26:     ].join("\n");
+27: 
+28:     const buttons = [
+29:         [
+30:             Button.inline("📊 Overview", Buffer.from("panel:overview")),
+31:             Button.inline("⚙️ General Settings", Buffer.from("panel:general"))
+32:         ],
+33:         [
+34:             Button.inline("👥 User Management", Buffer.from("panel:users")),
+35:             Button.inline("🔐 Security & Access", Buffer.from("panel:security"))
+36:         ],
+37:         [Button.inline("📚 Documentation Manager", Buffer.from("panel:docs"))],
+38:         [
+39:             Button.inline("🗄️ Database Management", Buffer.from("panel:database")),
+40:             Button.inline("📈 Analytics & Logs", Buffer.from("panel:analytics"))
+41:         ],
+42:         [Button.inline("❌ Close Panel", Buffer.from("panel:close"))]
+43:     ];
+44: 
+45:     return { text, buttons };
+46: }
+47: 
+48: async function buildOverviewScreen(): Promise<{
+49:     text: string;
+50:     buttons: ReturnType<typeof Button.inline>[][];
+51: }> {
+52:     const res = ResourceManager.getMetrics();
+53:     const activeSessions = UserAccounts.getActiveUserIds().length;
+54:     const registeredCmds = SpeedEngine.registry.listPrimaryCommands().length;
+55:     const docStats = await fetchDocumentationDashboardStats();
+56: 
+57:     const text = [
+58:         `📊 **System Overview**`,
+59:         `━━━━━━━━━━━━━━━━━━━━━━━━━━━━━`,
+60:         `• **Environment:** \`${ENV.NODE_ENV}\``,
+61:         `• **Uptime:** \`${Math.floor(process.uptime())}s\``,
+62:         `• **Active User Sessions:** \`${activeSessions}\``,
+63:         `• **Registered Runtime Commands:** \`${registeredCmds}\``,
+64:         `• **Published Help Commands:** \`${docStats.publishedCommands}\` / \`${docStats.totalCommands}\``,
+65:         `• **Memory (RSS / Heap):** \`${res.rssMb} MB\` / \`${res.heapUsedMb} MB\``
+66:     ].join("\n");
+67: 
+68:     return {
+69:         text,
+70:         buttons: [[Button.inline("⬅️ Back to Owner Panel", Buffer.from("panel:home"))]]
+71:     };
+72: }
+73: 
+74: async function buildGeneralSettingsScreen(): Promise<{
+75:     text: string;
+76:     buttons: ReturnType<typeof Button.inline>[][];
+77: }> {
+78:     const dmConfig = await getDmStartConfig().catch(() => ({ text: null, media: null }));
+79:     const text = [
+80:         `⚙️ **General Settings**`,
+81:         `━━━━━━━━━━━━━━━━━━━━━━━━━━━━━`,
+82:         `• **Configured Timezone:** \`${ENV.TIMEZONE}\``,
+83:         `• **Userbot Prefixes:** \`.\` and \`#\``,
+84:         `• **Custom DM /start Text:** ${dmConfig.text ? "✅ Configured" : "⚪ Default"}`,
+85:         `• **Custom DM /start Media:** ${dmConfig.media ? `✅ ${dmConfig.media.mediaType}` : "⚪ None"}`,
+86:         ``,
+87:         `_Use \`/dmui\` in private DM to edit the DM \`/start\` greeting or media._`
+88:     ].join("\n");
+89: 
+90:     return {
+91:         text,
+92:         buttons: [
+93:             [Button.inline("🛠️ Open DM /start Manager", Buffer.from("panel:open_dmui"))],
+94:             [Button.inline("⬅️ Back to Owner Panel", Buffer.from("panel:home"))]
+95:         ]
+96:     };
+97: }
+98: 
+99: function buildUserManagementScreen(): {
+100:     text: string;
+101:     buttons: ReturnType<typeof Button.inline>[][];
+102: } {
+103:     const activeIds = UserAccounts.getActiveUserIds();
+104:     const lines =
+105:         activeIds.length === 0
+106:             ? ["• _No active userbot sessions connected right now._"]
+107:             : activeIds.slice(0, 15).map((uid) => {
+108:                   const idInfo = UserAccounts.getIdentity(uid);
+109:                   return `• \`${uid}\` — ${idInfo?.firstName || "User"} (${idInfo?.role || "USER"})`;
+110:               });
+111: 
+112:     const text = [
+113:         `👥 **User Management**`,
+114:         `━━━━━━━━━━━━━━━━━━━━━━━━━━━━━`,
+115:         `• **Connected Sessions:** \`${activeIds.length}\``,
+116:         ``,
+117:         ...lines
+118:     ].join("\n");
+119: 
+120:     return {
+
+=== src/features/panel/dmui.formatter.ts (1-120) ===
+1: import bigInt from "big-integer";
+2: import { Api } from "telegram";
+3: 
+4: export const MAX_TELEGRAM_TEXT_LENGTH = 4096;
+5: export const MAX_TELEGRAM_CAPTION_LENGTH = 1024;
+6: 
+7: export interface DmStartTagContext {
+8:     userId: string;
+9:     firstName: string;
+10:     username?: string;
+11:     isConnected: boolean;
+12: }
+13: 
+14: export interface RenderedDmStartText {
+15:     text: string;
+16:     entities: Api.TypeMessageEntity[];
+17: }
+18: 
+19: export interface TextValidationResult {
+20:     valid: boolean;
+21:     reason?: string;
+22: }
+23: 
+24: const TAG_PAIR_REGEX = /\{(b|c|q)\}([\s\S]*?)\{\/\1\}/g;
+25: const ANY_FORMAT_TOKEN_REGEX = /\{\/?(?:b|c|q)\}/g;
+26: 
+27: function sanitizeUserValue(raw: string): string {
+28:     return (raw || "")
+29:         .replace(/\{\/?(?:b|c|q)\}/gi, "")
+30:         .replace(/\{(mention|first_name|id|username|status)\}/gi, "");
+31: }
+32: 
+33: export function validateDmStartText(rawInput: string): TextValidationResult {
+34:     const text = (rawInput || "").trim();
+35:     if (!text) {
+36:         return {
+37:             valid: false,
+38:             reason: "Message text cannot be empty. Send your greeting text or `/default`."
+39:         };
+40:     }
+41: 
+42:     if (text.length > MAX_TELEGRAM_TEXT_LENGTH) {
+43:         return {
+44:             valid: false,
+45:             reason: `Message exceeds Telegram's ${MAX_TELEGRAM_TEXT_LENGTH}-character limit (${text.length} characters).`
+46:         };
+47:     }
+48: 
+49:     // Verify balanced, non-nested, non-empty {b}...{/b}, {c}...{/c}, {q}...{/q} tags
+50:     const openRegex = /\{(\/?)(b|c|q)\}/g;
+51:     let openTag: string | null = null;
+52:     let openContentStart = 0;
+53:     let match: RegExpExecArray | null;
+54: 
+55:     while ((match = openRegex.exec(text)) !== null) {
+56:         const isClosing = match[1] === "/";
+57:         const tagName = match[2];
+58: 
+59:         if (!isClosing) {
+60:             if (openTag !== null) {
+61:                 return {
+62:                     valid: false,
+63:                     reason: `Nested or unclosed \`{${openTag}}\` tag detected before \`{${tagName}}\`. Close \`{/${openTag}}\` first.`
+64:                 };
+65:             }
+66:             openTag = tagName;
+67:             openContentStart = match.index + match[0].length;
+68:         } else {
+69:             if (openTag !== tagName) {
+70:                 return {
+71:                     valid: false,
+72:                     reason: openTag
+73:                         ? `Mismatched closing tag \`{/${tagName}}\` while \`{${openTag}}\` is open.`
+74:                         : `Unexpected closing tag \`{/${tagName}}\` with no matching opening tag.`
+75:                 };
+76:             }
+77:             const inner = text.slice(openContentStart, match.index);
+78:             if (!inner.trim()) {
+79:                 return {
+80:                     valid: false,
+81:                     reason: `Empty formatting tag \`{${tagName}}{/${tagName}}\` is not allowed.`
+82:                 };
+83:             }
+84:             openTag = null;
+85:         }
+86:     }
+87: 
+88:     if (openTag !== null) {
+89:         return {
+90:             valid: false,
+91:             reason: `Unclosed formatting tag \`{${openTag}}\`. Add \`{/${openTag}}\` to close it.`
+92:         };
+93:     }
+94: 
+95:     const preview = renderDmStartText(text, {
+96:         userId: "100000000",
+97:         firstName: "SampleUser",
+98:         username: "sampleuser",
+99:         isConnected: false
+100:     });
+101: 
+102:     if (preview.text.length > MAX_TELEGRAM_TEXT_LENGTH) {
+103:         return {
+104:             valid: false,
+105:             reason: `Rendered message exceeds Telegram's ${MAX_TELEGRAM_TEXT_LENGTH}-character limit.`
+106:         };
+107:     }
+108: 
+109:     return { valid: true };
+110: }
+111: 
+112: export function renderDmStartText(template: string, ctx: DmStartTagContext): RenderedDmStartText {
+113:     const safeFirstName = sanitizeUserValue((ctx.firstName || "User").trim()) || "User";
+114:     const safeId = sanitizeUserValue(String(ctx.userId || "").trim());
+115:     const cleanUsername = sanitizeUserValue((ctx.username || "").trim()).replace(/^@+/, "");
+116:     const safeUsername = cleanUsername ? `@${cleanUsername}` : "None";
+117:     const safeStatus = ctx.isConnected ? "Connected" : "Disconnected";
+118: 
+119:     // Step 1: Replace scalar tags except {mention}, tracking mention positions
+120:     const withScalars = template
+
+=== src/features/panel/dmui.storage.ts (1-120) ===
+1: import crypto from "crypto";
+2: import { MongoStore } from "../../data/mongo/client";
+3: import { PostgresStore } from "../../data/postgres/client";
+4: import { operationsPostgresRepo } from "../../data/postgres/repos/operations.repo";
+5: import { redisFlow } from "../../data/redis/flow";
+6: 
+7: export type SupportedDmMediaType =
+8:     | "photo"
+9:     | "animation"
+10:     | "video"
+11:     | "sticker"
+12:     | "audio"
+13:     | "voice"
+14:     | "video_note"
+15:     | "document";
+16: 
+17: export interface SavedDmStartMedia {
+18:     mediaType: SupportedDmMediaType;
+19:     supportsCaption: boolean;
+20:     fileId?: string;
+21:     telegramId: string;
+22:     accessHash: string;
+23:     fileReferenceBase64: string;
+24:     mimeType?: string;
+25:     fileName?: string;
+26:     caption?: string;
+27:     sourceChatId?: string;
+28:     sourceMessageId?: number;
+29: }
+30: 
+31: export interface DmStartConfig {
+32:     media: SavedDmStartMedia | null;
+33:     text: string | null;
+34:     updatedAt: string;
+35:     updatedBy: string;
+36: }
+37: 
+38: export type DmuiFlowMode = "MEDIA" | "TEXT";
+39: 
+40: export interface DmuiFlowState {
+41:     mode: DmuiFlowMode;
+42:     nonce: string;
+43:     ownerId: string;
+44:     promptMessageId?: number;
+45:     expiresAt: number;
+46: }
+47: 
+48: const DM_START_CONFIG_KEY = "dm_start_config";
+49: const FLOW_TTL_SECONDS = 300;
+50: const localFlowFallback = new Map<string, DmuiFlowState>();
+51: let localConfigFallback: DmStartConfig | null = null;
+52: 
+53: function emptyConfig(): DmStartConfig {
+54:     return {
+55:         media: null,
+56:         text: null,
+57:         updatedAt: new Date(0).toISOString(),
+58:         updatedBy: ""
+59:     };
+60: }
+61: 
+62: function normalizeConfig(raw: unknown): DmStartConfig {
+63:     if (!raw || typeof raw !== "object") return emptyConfig();
+64:     const obj = raw as Record<string, unknown>;
+65:     const media =
+66:         obj.media && typeof obj.media === "object"
+67:             ? (obj.media as SavedDmStartMedia)
+68:             : null;
+69:     const text = typeof obj.text === "string" && obj.text.length > 0 ? obj.text : null;
+70:     return {
+71:         media,
+72:         text,
+73:         updatedAt: typeof obj.updatedAt === "string" ? obj.updatedAt : new Date().toISOString(),
+74:         updatedBy: typeof obj.updatedBy === "string" ? obj.updatedBy : ""
+75:     };
+76: }
+77: 
+78: export function resetLocalDmuiConfigCache(): void {
+79:     localConfigFallback = null;
+80: }
+81: 
+82: export async function getDmStartConfig(): Promise<DmStartConfig> {
+83:     if (PostgresStore.isPrimaryReady()) {
+84:         const raw = await operationsPostgresRepo.getSystemConfig(DM_START_CONFIG_KEY).catch(() => null);
+85:         if (!raw) return emptyConfig();
+86:         try {
+87:             const parsed = normalizeConfig(JSON.parse(raw));
+88:             localConfigFallback = parsed;
+89:             return parsed;
+90:         } catch {
+91:             return emptyConfig();
+92:         }
+93:     }
+94: 
+95:     try {
+96:         const doc = await MongoStore.collections.vault.db
+97:             .collection<{ config_key: string; config_value: string }>("system_config")
+98:             .findOne({ config_key: DM_START_CONFIG_KEY });
+99:         if (!doc?.config_value) return localConfigFallback || emptyConfig();
+100:         const parsed = normalizeConfig(JSON.parse(doc.config_value));
+101:         localConfigFallback = parsed;
+102:         return parsed;
+103:     } catch {
+104:         return localConfigFallback || emptyConfig();
+105:     }
+106: }
+107: 
+108: export async function saveDmStartConfig(config: DmStartConfig): Promise<void> {
+109:     const serialized = JSON.stringify(config);
+110:     localConfigFallback = config;
+111: 
+112:     if (PostgresStore.isPrimaryReady()) {
+113:         await operationsPostgresRepo.setSystemConfig(DM_START_CONFIG_KEY, serialized);
+114:         return;
+115:     }
+116: 
+117:     try {
+118:         await MongoStore.collections.vault.db
+119:             .collection<{ config_key: string; config_value: string; updated_at: Date }>("system_config")
+120:             .updateOne(
+
+=== src/features/panel/dmui.ts (1-120) ===
+1: import bigInt from "big-integer";
+2: import { Api, TelegramClient } from "telegram";
+3: import { Button } from "telegram/tl/custom/button";
+4: import { ENV } from "../../config/env";
+5: import { logger } from "../../core/logger";
+6: import { BotEvents } from "../../telegram/bot/events";
+7: import { DmFlowCoordinator } from "../../telegram/bot/flow-coordinator";
+8: import { ButtonRouter } from "../../telegram/router/buttons";
+9: import { BotMessageContext, extractTelegramId } from "../../telegram/types";
+10: import { buildMainDashboard, editMenuMessage, isUserSessionConnected } from "../menus/screens";
+11: import {
+12:     MAX_TELEGRAM_CAPTION_LENGTH,
+13:     renderDmStartText,
+14:     validateDmStartText
+15: } from "./dmui.formatter";
+16: import {
+17:     clearDmuiFlow,
+18:     getActiveDmuiFlow,
+19:     getDmStartConfig,
+20:     SavedDmStartMedia,
+21:     setDmStartMedia,
+22:     setDmStartText,
+23:     startDmuiFlow,
+24:     SupportedDmMediaType
+25: } from "./dmui.storage";
+26: 
+27: export const DMUI_TEXT_PROMPT = [
+28:     `📝 SET DM "/start" MESSAGE TEXT`,
+29:     ``,
+30:     `Send the exact text to display. Supported tags:`,
+31:     ``,
+32:     `- "{mention}" — Mention the user`,
+33:     `- "{first_name}" — User’s first name`,
+34:     `- "{id}" — User’s Telegram ID`,
+35:     `- "{username}" — User’s username, or "None" if unavailable`,
+36:     `- "{status}" — "Connected" or "Disconnected", based on whether Samosa is connected to that user’s account`,
+37:     ``,
+38:     `Send your text now, or send "/default" to restore the default greeting.`
+39: ].join("\n");
+40: 
+41: export const DMUI_MEDIA_PROMPT = [
+42:     `🖼️ **SET DM "/start" MEDIA**`,
+43:     ``,
+44:     `Send the media you want displayed with the bot's private \`/start\` response.`,
+45:     ``,
+46:     `Accepted types: **Photo**, **GIF / Animation**, **Video**, **Sticker**, **Audio**, **Voice Note**, **Video Note**, or **Document**.`,
+47:     `Any caption attached to supported media will be preserved.`
+48: ].join("\n");
+49: 
+50: export function isDmuiOwner(userId: string): boolean {
+51:     return Boolean(userId && ENV.OWNER_IDS.includes(userId));
+52: }
+53: 
+54: export function buildDmuiMainMenu(): {
+55:     text: string;
+56:     buttons: ReturnType<typeof Button.inline>[][];
+57: } {
+58:     return {
+59:         text: `🛠️ **DM \`/start\` Message Manager**\n\nChoose what you want to configure for the bot's private \`/start\` response:`,
+60:         buttons: [
+61:             [
+62:                 Button.inline("Media", Buffer.from("dmui:media")),
+63:                 Button.inline("Text", Buffer.from("dmui:text"))
+64:             ]
+65:         ]
+66:     };
+67: }
+68: 
+69: export function extractSupportedDmMedia(message: any, chatId?: string): SavedDmStartMedia | null {
+70:     const media = message?.media;
+71:     if (!media) return null;
+72: 
+73:     const caption = String(message.message || message.text || "").trim() || undefined;
+74:     const sourceMessageId = typeof message.id === "number" ? message.id : undefined;
+75: 
+76:     if (media instanceof Api.MessageMediaPhoto || media.className === "MessageMediaPhoto") {
+77:         const photo = media.photo;
+78:         if (!photo || photo instanceof Api.PhotoEmpty || photo.className === "PhotoEmpty") {
+79:             return null;
+80:         }
+81:         const fileRef = Buffer.isBuffer(photo.fileReference)
+82:             ? photo.fileReference
+83:             : Buffer.from(photo.fileReference || []);
+84:         return {
+85:             mediaType: "photo",
+86:             supportsCaption: true,
+87:             fileId: typeof media.fileId === "string" ? media.fileId : undefined,
+88:             telegramId: String(photo.id),
+89:             accessHash: String(photo.accessHash ?? "0"),
+90:             fileReferenceBase64: fileRef.toString("base64"),
+91:             caption,
+92:             sourceChatId: chatId,
+93:             sourceMessageId
+94:         };
+95:     }
+96: 
+97:     if (media instanceof Api.MessageMediaDocument || media.className === "MessageMediaDocument") {
+98:         const doc = media.document;
+99:         if (!doc || doc instanceof Api.DocumentEmpty || doc.className === "DocumentEmpty") {
+100:             return null;
+101:         }
+102: 
+103:         const attrs: any[] = Array.isArray(doc.attributes) ? doc.attributes : [];
+104:         let mediaType: SupportedDmMediaType = "document";
+105:         let fileName: string | undefined;
+106: 
+107:         for (const attr of attrs) {
+108:             const cls = attr?.className || "";
+109:             if (attr instanceof Api.DocumentAttributeFilename || cls === "DocumentAttributeFilename") {
+110:                 fileName = String(attr.fileName || "");
+111:             } else if (attr instanceof Api.DocumentAttributeSticker || cls === "DocumentAttributeSticker") {
+112:                 mediaType = "sticker";
+113:             } else if (attr instanceof Api.DocumentAttributeAnimated || cls === "DocumentAttributeAnimated") {
+114:                 mediaType = "animation";
+115:             } else if (attr instanceof Api.DocumentAttributeVideo || cls === "DocumentAttributeVideo") {
+116:                 mediaType = attr.roundMessage ? "video_note" : "video";
+117:             } else if (attr instanceof Api.DocumentAttributeAudio || cls === "DocumentAttributeAudio") {
+118:                 mediaType = attr.voice ? "voice" : "audio";
+119:             }
+120:         }
+
+=== src/features/panel/views/doc-manager.ts (1-120) ===
+1: import { Button } from "telegram/tl/custom/button";
+2: import { HelpAudit } from "../../help/audit/help-audit";
+3: import { HelpPermissions, isRootOwner } from "../../help/permissions/help-permissions";
+4: import { fetchDocumentationDashboardStats } from "../../help/shared/stats";
+5: import { HelpPermission } from "../../help/shared/types";
+6: import { formatLastConnectTimestamp } from "../../login/session-timestamp";
+7: import { BotEvents } from "../../../telegram/bot/events";
+8: import { ButtonRouter } from "../../../telegram/router/buttons";
+9: import { editMenuMessage } from "../../menus/screens";
+10: import { buildCommandManagerMenuView } from "../../help/commands/command-panel";
+11: import { buildCategoryManagerHomeView } from "../../help/categories/category-panel";
+12: import { buildGuideEditorHomeView } from "../../help/guides/guide-panel";
+13: import { buildMediaLibraryHomeView } from "../../help/media/media-panel";
+14: import { buildLanguageManagerHomeView } from "../../help/translations/translation-panel";
+15: import { buildSearchDiscoveryPanelView } from "../../help/search/search-panel";
+16: import { buildTutorialManagerHomeView } from "../../help/tutorials/tutorial-panel";
+17: import { seedDefaultDocumentation } from "../../help/seeder/default-docs-seeder";
+18: import { seedHindiTranslations } from "../../help/seeder/hindi-docs-seeder";
+19: import { buildPlatformVisibilityHomeView, buildPublishingAndPermissionsHomeView, buildRevisionHistoryHomeView } from "../../help/publishing/publishing-panel";
+20: 
+21: const AUDIT_PAGE_SIZE = 6;
+22: 
+23: const SECTION_PERMISSION_MAP: Record<string, HelpPermission | null> = {
+24:     cmd: "help.command.edit",
+25:     cat: "help.category.manage",
+26:     guide: "help.guide.edit",
+27:     media: "help.media.manage",
+28:     lang: "help.translation.edit",
+29:     tut: "help.tutorial.manage",
+30:     search: null,
+31:     vis: "help.publish",
+32:     rev: "help.revision.restore",
+33:     pubperm: "help.publish"
+34: };
+35: 
+36: export async function canAccessDocumentationManager(userId: string): Promise<boolean> {
+37:     if (isRootOwner(userId)) return true;
+38:     return HelpPermissions.hasAnyDocAdminPermission(userId);
+39: }
+40: 
+41: export async function buildDocManagerDashboardView(): Promise<{
+42:     text: string;
+43:     buttons: ReturnType<typeof Button.inline>[][];
+44: }> {
+45:     const stats = await fetchDocumentationDashboardStats();
+46: 
+47:     const activityLines: string[] = [];
+48:     if (stats.recentActivities.length === 0) {
+49:         activityLines.push("• _No documentation activity recorded yet._");
+50:     } else {
+51:         for (const item of stats.recentActivities) {
+52:             const ts = formatLastConnectTimestamp(new Date(item.createdAt));
+53:             activityLines.push(
+54:                 `• **${item.action}** (\`${item.entityId}\`) — by ${item.actorName} (\`${item.actorId}\`) · ${ts}`
+55:             );
+56:         }
+57:     }
+58: 
+59:     const text = [
+60:         `📚 **Samosa Documentation Manager**`,
+61:         `━━━━━━━━━━━━━━━━━━━━━━━━━━━━━`,
+62:         `📊 **Live Documentation Metrics:**`,
+63:         `• **Total Commands:** \`${stats.totalCommands}\``,
+64:         `• **Published Commands:** \`${stats.publishedCommands}\``,
+65:         `• **Draft Commands:** \`${stats.draftCommands}\``,
+66:         `• **Published Guides:** \`${stats.publishedGuides}\``,
+67:         `• **Video Tutorials:** \`${stats.videoTutorials}\``,
+68:         `• **Interactive Tutorials:** \`${stats.interactiveTutorials}\``,
+69:         `• **Available Languages:** \`${stats.availableLanguages}\``,
+70:         ``,
+71:         `🕒 **Recent Documentation Activity:**`,
+72:         ...activityLines,
+73:         ``,
+74:         `⚡ **Quick Actions & Management:**`
+75:     ].join("\n");
+76: 
+77:     const buttons = [
+78:         [
+79:             Button.inline("➕ Add Command", Buffer.from("docmgr:cmd:add")),
+80:             Button.inline("📝 Create Guide", Buffer.from("docmgr:guide:add"))
+81:         ],
+82:         [
+83:             Button.inline("🎓 Add Tutorial", Buffer.from("docmgr:tut:add")),
+84:             Button.inline("🖼️ Upload Media", Buffer.from("docmgr:media:add"))
+85:         ],
+86:         [
+87:             Button.inline("🌐 Manage Translations", Buffer.from("docmgr:lang:home")),
+88:             Button.inline("🚀 Publish Changes", Buffer.from("docmgr:publish:home"))
+89:         ],
+90:         [Button.inline("🌱 Seed Built-in Docs", Buffer.from("docmgr:seed:run"))],
+91:         [Button.inline("🗂️ All 11 Management Sections", Buffer.from("docmgr:menu"))],
+92:         [Button.inline("⬅️ Back to Owner Panel", Buffer.from("panel:home"))]
+93:     ];
+94: 
+95:     return { text, buttons };
+96: }
+97: 
+98: export function buildDocManagerMainMenuView(): {
+99:     text: string;
+100:     buttons: ReturnType<typeof Button.inline>[][];
+101: } {
+102:     const text = [
+103:         `🗂️ **Documentation Manager — Main Menu**`,
+104:         `━━━━━━━━━━━━━━━━━━━━━━━━━━━━━`,
+105:         `Select an independent documentation module below:`
+106:     ].join("\n");
+107: 
+108:     const buttons = [
+109:         [
+110:             Button.inline("1️⃣ Command Manager", Buffer.from("docmgr:sec:cmd")),
+111:             Button.inline("2️⃣ Category Manager", Buffer.from("docmgr:sec:cat"))
+112:         ],
+113:         [
+114:             Button.inline("3️⃣ Guide Editor", Buffer.from("docmgr:sec:guide")),
+115:             Button.inline("4️⃣ Media Library", Buffer.from("docmgr:sec:media"))
+116:         ],
+117:         [
+118:             Button.inline("5️⃣ Language Manager", Buffer.from("docmgr:sec:lang")),
+119:             Button.inline("6️⃣ Interactive Tutorials", Buffer.from("docmgr:sec:tut"))
+120:         ],
+
+=== tests/unit/help-step2-panel.test.ts (1-120) ===
+1: import { describe, it, beforeEach } from "node:test";
+2: import assert from "node:assert/strict";
+3: 
+4: process.env.API_ID = process.env.API_ID || "123456";
+5: process.env.API_HASH = process.env.API_HASH || "test_api_hash_value";
+6: process.env.BOT_TOKEN = process.env.BOT_TOKEN || "123456789:test_bot_token_value";
+7: process.env.ENCRYPTION_KEY =
+8:     process.env.ENCRYPTION_KEY || "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
+9: process.env.MONGO_PRIMARY_URI = process.env.MONGO_PRIMARY_URI || "mongodb://localhost:27017/samosa_test";
+10: process.env.OWNER_IDS = "8210345021";
+11: 
+12: import { registerAllFeatures } from "../../src/features/register";
+13: import { BotEvents } from "../../src/telegram/bot/events";
+14: import { ButtonRouter } from "../../src/telegram/router/buttons";
+15: import { HelpPermissions } from "../../src/features/help/permissions/help-permissions";
+16: import { HelpAudit } from "../../src/features/help/audit/help-audit";
+17: import { setHelpDbForTests } from "../../src/features/help/shared/collections";
+18: import { buildOwnerPanelMainMenu } from "../../src/features/panel/control/owner-panel";
+19: import { buildDocManagerMainMenuView } from "../../src/features/panel/views/doc-manager";
+20: 
+21: registerAllFeatures();
+22: 
+23: describe("Samosa Unified Help System — Step 2 Owner Panel & Documentation Manager Suite", () => {
+24:     beforeEach(() => {
+25:         HelpPermissions.clearFallbackForTests();
+26:         HelpAudit.clearFallbackForTests();
+27:         setHelpDbForTests(null);
+28:     });
+29: 
+30:     it("1. Renders Main Owner Panel Menu with all 7 required sections and enforces server-side authorization", async () => {
+31:         const menu = buildOwnerPanelMainMenu();
+32:         const flatLabels = menu.buttons.flat().map((b) => b.text);
+33:         assert.ok(flatLabels.some((t) => t.includes("Overview")));
+34:         assert.ok(flatLabels.some((t) => t.includes("General Settings")));
+35:         assert.ok(flatLabels.some((t) => t.includes("User Management")));
+36:         assert.ok(flatLabels.some((t) => t.includes("Security & Access")));
+37:         assert.ok(flatLabels.some((t) => t.includes("Documentation Manager")));
+38:         assert.ok(flatLabels.some((t) => t.includes("Database Management")));
+39:         assert.ok(flatLabels.some((t) => t.includes("Analytics & Logs")));
+40: 
+41:         // Unauthorized user blocked from /panel
+42:         const sentMsgs: any[] = [];
+43:         const fakeBot: any = {
+44:             sendMessage: async (_target: any, opts: any) => {
+45:                 sentMsgs.push(opts);
+46:             }
+47:         };
+48: 
+49:         await BotEvents.handleMessageEvent(
+50:             {
+51:                 message: {
+52:                     text: "/panel",
+53:                     isPrivate: true,
+54:                     senderId: "555000",
+55:                     peerId: { className: "PeerUser", userId: "555000" },
+56:                     getSender: async () => ({ id: "555000", firstName: "Guest" })
+57:                 }
+58:             },
+59:             fakeBot
+60:         );
+61:         assert.equal(sentMsgs.length, 1);
+62:         assert.ok(sentMsgs[0].message.includes("Permission denied"));
+63: 
+64:         // Unauthorized callback rejected server-side
+65:         let alertMsg = "";
+66:         await ButtonRouter.route(
+67:             {
+68:                 data: Buffer.from("panel:docs"),
+69:                 senderId: "555000",
+70:                 getSender: async () => ({ id: "555000", firstName: "Guest" }),
+71:                 answer: async (a: any) => {
+72:                     alertMsg = a?.message || "";
+73:                 }
+74:             },
+75:             fakeBot,
+76:             "SamosaBot"
+77:         );
+78:         assert.ok(alertMsg.includes("Permission denied"));
+79:     });
+80: 
+81:     it("2. Documentation Manager Dashboard fetches live DB counts, quick actions, and real audit logs", async () => {
+82:         const commandsData = [
+83:             { commandKey: "ping", status: "PUBLISHED" },
+84:             { commandKey: "speed", status: "PUBLISHED" },
+85:             { commandKey: "draft_cmd", status: "DRAFT" }
+86:         ];
+87:         const guidesData = [{ guideId: "g_ping", status: "PUBLISHED" }];
+88:         const tutorialsData = [
+89:             { tutorialId: "t_vid", status: "PUBLISHED", kind: "VIDEO_WRITTEN" },
+90:             { tutorialId: "t_quiz", status: "PUBLISHED", kind: "QUIZ" },
+91:             { tutorialId: "t_step", status: "DRAFT", kind: "STEP_BY_STEP" }
+92:         ];
+93:         const auditData = [
+94:             {
+95:                 auditId: "a1",
+96:                 actorId: "8210345021",
+97:                 actorName: "Shivang",
+98:                 action: "COMMAND_ADDED",
+99:                 entityType: "command",
+100:                 entityId: "ping",
+101:                 summary: "Added ping command documentation",
+102:                 createdAt: new Date("2026-12-05T15:00:00.000Z")
+103:             }
+104:         ];
+105: 
+106:         const mockDb: any = {
+107:             collection: (name: string) => ({
+108:                 countDocuments: async (filter: any) => {
+109:                     if (name === "help_commands") {
+110:                         if (filter?.status === "PUBLISHED") return 2;
+111:                         if (filter?.status === "DRAFT") return 1;
+112:                         return commandsData.length;
+113:                     }
+114:                     if (name === "help_guides") return guidesData.length;
+115:                     if (name === "help_tutorials") {
+116:                         if (filter?.kind === "VIDEO_WRITTEN") return 1;
+117:                         return 2;
+118:                     }
+119:                     return 0;
+120:                 },

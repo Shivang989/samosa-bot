@@ -354,4 +354,50 @@ describe("Samosa Help Center & Owner Panel Redesign Regression Suite", () => {
         await new Promise((r) => setTimeout(r, 40));
         assert.ok(userbotOutput.includes("Frequently Asked Questions") || userbotOutput.includes("How do I open Help?"));
     });
+
+    it("5. Renders upgraded /panel live metrics + quick actions and /help Quick Start screen", async () => {
+        const sent: any[] = [];
+        let lastEdit: any = null;
+        const fakeBot: any = {
+            sendMessage: async (_target: any, opts: any) => {
+                sent.push(opts);
+            }
+        };
+        const ownerEvent = (text: string) => ({
+            message: {
+                text,
+                isPrivate: true,
+                senderId: owner.userId,
+                peerId: { className: "PeerUser", userId: owner.userId },
+                getSender: async () => ({ id: owner.userId, firstName: "Shivang", langCode: "en" })
+            }
+        });
+        const btnEvent = (data: string) => ({
+            data: Buffer.from(data),
+            senderId: owner.userId,
+            getSender: async () => ({ id: owner.userId, firstName: "Shivang", langCode: "en" }),
+            answer: async () => {},
+            edit: async (opts: any) => {
+                lastEdit = opts;
+            }
+        });
+
+        await BotEvents.handleMessageEvent(ownerEvent("/panel"), fakeBot);
+        assert.equal(sent.length, 1);
+        assert.ok(sent[0].message.includes("Samosa Owner Control Panel"));
+        assert.ok(sent[0].message.includes("Active Userbots:"));
+        const panelLabels = sent[0].buttons.flat().map((b: any) => b.text);
+        assert.ok(panelLabels.some((t: string) => t.includes("DM /start Manager")));
+        assert.ok(panelLabels.some((t: string) => t.includes("Sync Built-in Docs")));
+
+        await BotEvents.handleMessageEvent(ownerEvent("/help"), fakeBot);
+        assert.equal(sent.length, 2);
+        assert.ok(sent[1].message.includes("SAMOSA HELP CENTER"));
+        assert.ok(sent[1].message.includes("Live Catalog"));
+        const helpLabels = sent[1].buttons.flat().map((b: any) => b.text);
+        assert.ok(helpLabels.some((t: string) => t.includes("Quick Start")));
+
+        await ButtonRouter.route(btnEvent("helpcenter:quickstart"), fakeBot, "SamosaBot");
+        assert.ok(lastEdit?.text.includes("Quick Start") || lastEdit?.text.includes("Getting Started"));
+    });
 });

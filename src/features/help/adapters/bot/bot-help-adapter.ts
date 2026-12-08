@@ -41,32 +41,36 @@ export async function buildBotHelpLandingScreen(params: {
     });
 
     const text = [
-        `📚 **SAMOSA HELP CENTER**`,
+        `🥟 **SAMOSA HELP CENTER**`,
         `━━━━━━━━━━━━━━━━━━━━━━━━━━━━━`,
-        `Explore Samosa commands, browse categories, read step-by-step guides, and follow interactive tutorials.`,
+        `Interactive documentation, command syntax, video guides, and FAQs for Samosa Bot & Userbot.`,
         ``,
+        `📊 **Live Catalog:**`,
         `• **Bot Commands:** \`${landing.commandCount}\` | **Categories:** \`${landing.categoryCount}\``,
         `• **Guides:** \`${landing.guideCount}\` | **Tutorials:** \`${landing.tutorialCount}\` | **Videos:** \`${landing.videoCount}\``,
-        `• **Active Language:** \`${lang.toUpperCase()}\``
+        `• **Active Language:** \`${lang.toUpperCase()}\``,
+        ``,
+        `💡 _Tip: Send \`/help <command>\` for instant syntax, \`/faq\` for answers, or \`.help\` / \`#help\` in any userbot chat._`
     ].join("\n");
 
     const buttons = [
         [
             Button.inline("🔎 Search", Buffer.from("helpcenter:search")),
-            Button.inline("📚 All Commands", Buffer.from("helpcenter:cmds:0"))
+            Button.inline("⚡ Quick Start", Buffer.from("helpcenter:quickstart"))
         ],
         [
-            Button.inline("🗂 Categories", Buffer.from("helpcenter:cats:0")),
-            Button.inline("🎓 Tutorials", Buffer.from("helpcenter:tuts:0"))
+            Button.inline("📚 All Commands", Buffer.from("helpcenter:cmds:0")),
+            Button.inline("🗂 Categories", Buffer.from("helpcenter:cats:0"))
         ],
         [
-            Button.inline("🎥 Video Guides", Buffer.from("helpcenter:vids:0")),
-            Button.inline("❓ FAQs", Buffer.from("helpcenter:faqs:0"))
+            Button.inline("🎓 Tutorials", Buffer.from("helpcenter:tuts:0")),
+            Button.inline("🎥 Video Guides", Buffer.from("helpcenter:vids:0"))
         ],
         [
-            Button.inline("🌐 Language", Buffer.from("helpcenter:lang")),
-            Button.inline("🔙 Dashboard", Buffer.from("menu_home"))
-        ]
+            Button.inline("❓ FAQs", Buffer.from("helpcenter:faqs:0")),
+            Button.inline("🌐 Language", Buffer.from("helpcenter:lang"))
+        ],
+        [Button.inline("🔙 Back to Dashboard", Buffer.from("menu_home"))]
     ];
 
     return { text, buttons };
@@ -407,6 +411,47 @@ export function registerBotHelpCenterHandlers(): void {
                 `🔎 **Search Samosa Help Center**\n\nSend a command name, alias, syntax, category, or keyword (or \`/cancel\`):`,
                 [[Button.inline("❌ Cancel", Buffer.from("helpcenter:home"))]]
             );
+            return;
+        }
+
+        if (ctx.data === "helpcenter:quickstart") {
+            const lang = await TranslationService.getOrDetectUserLanguage(ctx.userId, detectedLang);
+            const guide = await HelpCenterEngine.getGuideDetails({
+                platform: "bot",
+                languageCode: lang,
+                guideId: "getting_started"
+            });
+            if (guide) {
+                const buttons: ReturnType<typeof Button.inline>[][] = [];
+                if (guide.tutorialIds.length > 0) {
+                    buttons.push([
+                        Button.inline(
+                            "🎓 Start Interactive Tutorial",
+                            Buffer.from(encodeSafeCallback("helptut:start:", [guide.tutorialIds[0]]))
+                        )
+                    ]);
+                }
+                buttons.push([
+                    Button.inline("📚 Browse Commands", Buffer.from("helpcenter:cmds:0")),
+                    Button.inline("🏠 Help Home", Buffer.from("helpcenter:home"))
+                ]);
+                await editMenuMessage(ctx.event, ctx.bot, guide.renderedBody, buttons);
+                return;
+            }
+            const fallback = [
+                `⚡ **Samosa Quick Start Guide**`,
+                `━━━━━━━━━━━━━━━━━━━━━━━━━━━━━`,
+                `1. **Connect Account:** Tap **⚡ Connect** on the main dashboard (\`/start\`) to link your Telegram session with AES-256-GCM encryption.`,
+                `2. **Run Userbot Commands:** Type \`.ping\`, \`.help\`, or \`#help\` in any chat once connected.`,
+                `3. **Explore Bot Docs:** Use **All Commands**, **Categories**, or **FAQs** below.`
+            ].join("\n");
+            await editMenuMessage(ctx.event, ctx.bot, fallback, [
+                [
+                    Button.inline("📚 All Commands", Buffer.from("helpcenter:cmds:0")),
+                    Button.inline("❓ FAQs", Buffer.from("helpcenter:faqs:0"))
+                ],
+                [Button.inline("🏠 Help Home", Buffer.from("helpcenter:home"))]
+            ]);
             return;
         }
 

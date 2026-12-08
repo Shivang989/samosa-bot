@@ -10,20 +10,42 @@ import { HelpPermissions, isRootOwner } from "../../help/permissions/help-permis
 import { fetchDocumentationDashboardStats } from "../../help/shared/stats";
 import { editMenuMessage } from "../../menus/screens";
 import { getDmStartConfig } from "../dmui.storage";
+import { seedDefaultDocumentation } from "../../help/seeder/default-docs-seeder";
+import { seedHindiTranslations } from "../../help/seeder/hindi-docs-seeder";
 import {
     buildDocManagerDashboardView,
     canAccessDocumentationManager
 } from "../views/doc-manager";
 
-export function buildOwnerPanelMainMenu(): {
+export function buildOwnerPanelMainMenu(live?: {
+    activeSessions: number;
+    registeredCmds: number;
+    publishedCommands: number;
+    totalCommands: number;
+    banner?: string;
+}): {
     text: string;
     buttons: ReturnType<typeof Button.inline>[][];
 } {
-    const text = [
+    const activeSessions = live?.activeSessions ?? UserAccounts.getActiveUserIds().length;
+    const registeredCmds = live?.registeredCmds ?? SpeedEngine.registry.listPrimaryCommands().length;
+    const docSummary = live
+        ? `\`${live.publishedCommands}\` published / \`${live.totalCommands}\` total`
+        : `Ready`;
+
+    const lines: string[] = [];
+    if (live?.banner) {
+        lines.push(live.banner, ``);
+    }
+    lines.push(
         `👑 **Samosa Owner Control Panel**`,
         `━━━━━━━━━━━━━━━━━━━━━━━━━━━━━`,
-        `Select a control module below:`
-    ].join("\n");
+        `• **Active Userbots:** \`${activeSessions}\` | **Runtime Cmds:** \`${registeredCmds}\``,
+        `• **Help Docs:** ${docSummary} | **TZ:** \`${ENV.TIMEZONE}\``,
+        `• **Uptime:** \`${Math.floor(process.uptime())}s\` (` + `\`${ENV.NODE_ENV}\`)`,
+        ``,
+        `Select a control module or quick action below:`
+    );
 
     const buttons = [
         [
@@ -36,13 +58,34 @@ export function buildOwnerPanelMainMenu(): {
         ],
         [Button.inline("📚 Documentation Manager", Buffer.from("panel:docs"))],
         [
+            Button.inline("🛠️ DM /start Manager", Buffer.from("panel:open_dmui")),
+            Button.inline("🌱 Sync Built-in Docs", Buffer.from("panel:seed_docs"))
+        ],
+        [
             Button.inline("🗄️ Database Management", Buffer.from("panel:database")),
             Button.inline("📈 Analytics & Logs", Buffer.from("panel:analytics"))
         ],
         [Button.inline("❌ Close Panel", Buffer.from("panel:close"))]
     ];
 
-    return { text, buttons };
+    return { text: lines.join("\n"), buttons };
+}
+
+export async function buildOwnerPanelLiveMenu(banner?: string): Promise<{
+    text: string;
+    buttons: ReturnType<typeof Button.inline>[][];
+}> {
+    const docStats = await fetchDocumentationDashboardStats().catch(() => ({
+        publishedCommands: 0,
+        totalCommands: 0
+    }));
+    return buildOwnerPanelMainMenu({
+        activeSessions: UserAccounts.getActiveUserIds().length,
+        registeredCmds: SpeedEngine.registry.listPrimaryCommands().length,
+        publishedCommands: docStats.publishedCommands,
+        totalCommands: docStats.totalCommands,
+        banner
+    });
 }
 
 async function buildOverviewScreen(): Promise<{
@@ -227,7 +270,7 @@ export function registerOwnerPanelHandlers(): void {
             return;
         }
 
-        const menu = buildOwnerPanelMainMenu();
+        const menu = await buildOwnerPanelLiveMenu();
         await ctx.bot.sendMessage(ctx.replyTarget, {
             message: menu.text,
             buttons: menu.buttons
@@ -243,7 +286,7 @@ export function registerOwnerPanelHandlers(): void {
         }
 
         if (ctx.data === "panel:home") {
-            const menu = buildOwnerPanelMainMenu();
+            const menu = await buildOwnerPanelLiveMenu();
             await editMenuMessage(ctx.event, ctx.bot, menu.text, menu.buttons);
             return;
         }
@@ -280,6 +323,15 @@ export function registerOwnerPanelHandlers(): void {
         if (ctx.data === "panel:general") {
             const view = await buildGeneralSettingsScreen();
             await editMenuMessage(ctx.event, ctx.bot, view.text, view.buttons);
+            return;
+        }
+
+        if (ctx.data === "panel:seed_docs") {
+            const rep = await seedDefaultDocumentation();
+            const hiRep = await seedHindiTranslations();
+            const banner = `✅ **Docs Synced:** \`${rep.implementedRuntimeCommands.length}\` runtime cmds verified (\`+${rep.seededCommands.length}\` EN, \`+${hiRep.seededCommands.length}\` HI).`;
+            const menu = await buildOwnerPanelLiveMenu(banner);
+            await editMenuMessage(ctx.event, ctx.bot, menu.text, menu.buttons);
             return;
         }
 
