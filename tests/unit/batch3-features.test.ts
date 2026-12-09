@@ -308,7 +308,7 @@ describe("Samosa Phase 6 Batch 3 — Group Moderation, Tasks & DM /start Message
             );
             const discLabels = extractButtonLabels(disconnectedStartRec.sentMessages[0].opts.buttons);
             assert.deepEqual(discLabels, [
-                "⚡ Connect",
+                "Connect 🧸",
                 "📖 Help & Guide",
                 "💎 Invite & Earn",
                 "👤 Profile",

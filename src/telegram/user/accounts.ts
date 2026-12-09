@@ -36,6 +36,11 @@ export function decodeStoredSession(rawSession: string): string {
 
 class UserAccountPool {
     private clients: Map<string, TelegramClient> = new Map();
+    private clientFactoryForTests: ((sessionString: string) => TelegramClient) | null = null;
+
+    public setClientFactoryForTests(factory: ((sessionString: string) => TelegramClient) | null): void {
+        this.clientFactoryForTests = factory;
+    }
     private identities: Map<string, SessionIdentity> = new Map();
 
     public getClient(userId: string): TelegramClient | undefined {
@@ -77,16 +82,18 @@ class UserAccountPool {
 
         await this.stopSession(userId);
 
-        const client = new TelegramClient(
-            new StringSession(sessionString),
-            ENV.API_ID,
-            ENV.API_HASH,
-            {
-                connectionRetries: 5,
-                autoReconnect: true,
-                useWSS: false
-            }
-        );
+        const client = this.clientFactoryForTests
+            ? this.clientFactoryForTests(sessionString)
+            : new TelegramClient(
+                  new StringSession(sessionString),
+                  ENV.API_ID,
+                  ENV.API_HASH,
+                  {
+                      connectionRetries: 5,
+                      autoReconnect: true,
+                      useWSS: false
+                  }
+              );
 
         try {
             await client.connect();

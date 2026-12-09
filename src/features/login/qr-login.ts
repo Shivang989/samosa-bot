@@ -4,7 +4,7 @@ import { Button } from "telegram/tl/custom/button";
 import { logger } from "../../core/logger";
 import { mapTelegramAuthError } from "./errors";
 import { getAuthProvider, validateApiCredentials } from "./provider";
-import { ActiveLoginSession, terminateLoginSession } from "./state";
+import { ActiveLoginSession, persistLoginSession, terminateLoginSession } from "./state";
 
 export interface QrLoginCallbacks {
     onAuthorized: (session: ActiveLoginSession) => Promise<void>;
@@ -30,6 +30,25 @@ export async function generateQrPngBuffer(deepLink: string): Promise<Buffer> {
     });
 }
 
+function sleepInterruptible(session: ActiveLoginSession, ms: number): Promise<void> {
+    return new Promise<void>((resolve) => {
+        if (session.qrCancelled || session.state !== "QR_LOGIN") {
+            resolve();
+            return;
+        }
+        const timer = setTimeout(() => {
+            session.qrWakeup = undefined;
+            resolve();
+        }, ms);
+        timer.unref?.();
+        session.qrWakeup = () => {
+            clearTimeout(timer);
+            session.qrWakeup = undefined;
+            resolve();
+        };
+    });
+}
+
 export async function startQrLoginSession(
     session: ActiveLoginSession,
     botClient: TelegramClient,
@@ -39,15 +58,24 @@ export async function startQrLoginSession(
     const provider = getAuthProvider();
     const { apiId, apiHash } = validateApiCredentials();
 
+    if (session.clientInstance) {
+        await session.clientInstance.disconnect().catch(() => {});
+        session.clientInstance = undefined;
+    }
+
     const userClient = await provider.createClient();
     session.clientInstance = userClient;
     session.state = "QR_LOGIN";
     session.qrCancelled = false;
+    await persistLoginSession(session);
 
     let notifiedUpdate = false;
     userClient.addEventHandler((update: any) => {
         if (update instanceof Api.UpdateLoginToken || update?.className === "UpdateLoginToken") {
             notifiedUpdate = true;
+            if (typeof session.qrWakeup === "function") {
+                session.qrWakeup();
+            }
         }
     });
 
@@ -59,6 +87,10 @@ export async function startQrLoginSession(
             while (!session.qrCancelled && session.state === "QR_LOGIN" && refreshes < maxRefreshes) {
                 refreshes += 1;
                 const exported = await provider.exportLoginToken(userClient, apiId, apiHash);
+
+                if (session.qrCancelled || session.state !== "QR_LOGIN") {
+                    return;
+                }
 
                 if (exported.kind === "SUCCESS") {
                     await callbacks.onAuthorized(session);
@@ -80,21 +112,39 @@ export async function startQrLoginSession(
                     const qrPng = await generateQrPngBuffer(deepLink);
                     const nowSec = Math.floor(Date.now() / 1000);
                     const expiresIn = Math.max(15, Math.min(60, (exported.expires || nowSec + 30) - nowSec));
+                    const refreshNote =
+                        refreshes > 1
+                            ? `🔄 _Refreshed QR token (${refreshes}/${maxRefreshes}) — expires in ~${expiresIn}s._`
+                            : `⏳ QR token expires in approximately ${expiresIn} seconds and refreshes automatically.`;
+
+                    const caption = [
+                        "📱 Connect via QR Code",
+                        "━━━━━━━━━━━━━━━━━━━━━━",
+                        "",
+                        "1. Open Telegram on your phone.",
+                        "2. Go to Settings → Devices → Link Desktop Device.",
+                        "3. Scan this QR code.",
+                        "",
+                        refreshNote
+                    ].join("\n");
+
+                    const cancelRow = [[Button.inline("Cancel", Buffer.from(`auth_qr_cancel:${session.nonce}`)) ]];
+
+                    if (session.qrMessageId && typeof botClient.deleteMessages === "function") {
+                        await botClient.deleteMessages(targetPeer, [session.qrMessageId], { revoke: true }).catch(() => {});
+                        session.qrMessageId = undefined;
+                    }
 
                     const fileObj: any = Object.assign(qrPng, { name: "samosa_telegram_qr.png" });
-                    await botClient.sendFile(targetPeer, {
+                    const sentMsg: any = await botClient.sendFile(targetPeer, {
                         file: fileObj,
-                        caption: [
-                            "📱 **Connect Telegram via QR Code**",
-                            "━━━━━━━━━━━━━━━━━━━━━━",
-                            "1. Open **Telegram** on your phone",
-                            "2. Go to **Settings → Devices → Link Desktop Device**",
-                            "3. Scan this QR code",
-                            "",
-                            `⏳ _QR token expires in ~${expiresIn}s and refreshes automatically._`
-                        ].join("\n"),
-                        buttons: [[Button.inline("❌ Cancel", Buffer.from("auth_cancel"))]]
+                        caption,
+                        buttons: cancelRow
                     });
+                    if (typeof sentMsg?.id === "number") {
+                        session.qrMessageId = sentMsg.id;
+                        await persistLoginSession(session);
+                    }
 
                     const deadline = Date.now() + expiresIn * 1000;
                     while (Date.now() < deadline && !session.qrCancelled && session.state === "QR_LOGIN") {
@@ -102,20 +152,24 @@ export async function startQrLoginSession(
                             notifiedUpdate = false;
                             break;
                         }
-                        await new Promise((r) => setTimeout(r, 1500));
+                        const remaining = Math.min(1500, Math.max(50, deadline - Date.now()));
+                        await sleepInterruptible(session, remaining);
                     }
                 }
             }
 
             if (!session.qrCancelled && session.state === "QR_LOGIN") {
+                if (session.qrMessageId && typeof botClient.deleteMessages === "function") {
+                    await botClient.deleteMessages(targetPeer, [session.qrMessageId], { revoke: true }).catch(() => {});
+                }
                 await terminateLoginSession(session.userId, "EXPIRED");
                 await callbacks.onFailed(
                     session,
-                    "QR login session expired before approval. Tap **Connect** to try again."
+                    "QR login token expired before approval. Tap Connect to try again."
                 );
             }
         } catch (err: unknown) {
-            if (session.qrCancelled) return;
+            if (session.qrCancelled || session.state !== "QR_LOGIN") return;
             const mapped = mapTelegramAuthError(err);
             if (mapped.category === "SESSION_PASSWORD_NEEDED") {
                 session.state = "AWAITING_2FA";

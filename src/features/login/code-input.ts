@@ -39,18 +39,21 @@ export function buildOtpVerificationScreen(params: {
         statusBanner
     } = params;
 
-    const header = resent ? "✅ **LOGIN CODE RESENT**" : "✅ **LOGIN CODE REQUESTED**";
+    const header = resent
+        ? "✅ **Login Code Resent**\nCheck your Telegram and enter your code."
+        : "Check your Telegram and enter your code.";
+
     const lines = [
         header,
         "━━━━━━━━━━━━━━━━━━━━━━",
         `• **Account:** \`${maskedPhone}\``,
-        `• **Delivery Method:** ${delivery.label}`,
+        `• **Delivery:** ${delivery.label}`,
         "",
         delivery.instructions
     ];
 
     if (delivery.codeLength) {
-        lines.push("", `• **Expected Code Length:** ${delivery.codeLength} digits`);
+        lines.push("", `• **Expected Length:** ${delivery.codeLength} digits`);
     }
 
     if (delivery.canResend && delivery.nextChannelLabel) {
@@ -58,10 +61,11 @@ export function buildOtpVerificationScreen(params: {
             resendAvailableAt && resendAvailableAt > Date.now()
                 ? Math.ceil((resendAvailableAt - Date.now()) / 1000)
                 : delivery.timeoutSeconds;
-        const timing = remainingSec && remainingSec > 0
-            ? ` (available in ${formatRemainingTime(remainingSec)})`
-            : " (ready now)";
-        lines.push(`• **Next Delivery Option:** ${delivery.nextChannelLabel}${timing}`);
+        const timing =
+            remainingSec && remainingSec > 0
+                ? ` (available in ${formatRemainingTime(remainingSec)})`
+                : " (ready now)";
+        lines.push(`• **Alternate Delivery:** ${delivery.nextChannelLabel}${timing}`);
     }
 
     if (statusBanner) {
@@ -71,14 +75,11 @@ export function buildOtpVerificationScreen(params: {
     if (delivery.isNumeric) {
         lines.push(
             "",
-            `🔢 **Keypad Entry:** \`${formatMaskedKeypadInput(keypadBuffer, delivery.codeLength)}\``,
-            "💬 _Tap the keypad buttons below OR send the code as a private message (e.g., `1 2 3 4 5`)._"
+            `🔢 **Entered Code:** \`${formatMaskedKeypadInput(keypadBuffer, delivery.codeLength)}\``,
+            "_Use the keypad below or send the code directly in this chat._"
         );
     } else {
-        lines.push(
-            "",
-            "💬 _Send the verification word or phrase as a private message now._"
-        );
+        lines.push("", "_Send the verification word or phrase in this chat._");
     }
 
     const buttons: ReturnType<typeof Button.inline>[][] = [];
@@ -100,19 +101,21 @@ export function buildOtpVerificationScreen(params: {
             Button.inline("9", Buffer.from(`auth_kp:${nonce}:9`))
         ]);
         buttons.push([
-            Button.inline("⌫", Buffer.from(`auth_kp:${nonce}:back`)),
+            Button.inline("Delete Last", Buffer.from(`auth_kp:${nonce}:back`)),
             Button.inline("0", Buffer.from(`auth_kp:${nonce}:0`)),
             Button.inline("Clear", Buffer.from(`auth_kp:${nonce}:clear`))
         ]);
         buttons.push([
-            Button.inline("✅ Submit", Buffer.from(`auth_kp:${nonce}:submit`)),
-            Button.inline("❌ Cancel", Buffer.from("auth_cancel"))
+            Button.inline("Submit", Buffer.from(`auth_kp:${nonce}:submit`)),
+            Button.inline("Cancel", Buffer.from("auth_cancel"))
         ]);
     } else {
-        buttons.push([Button.inline("❌ Cancel", Buffer.from("auth_cancel"))]);
+        buttons.push([Button.inline("Cancel", Buffer.from("auth_cancel"))]);
     }
 
-    buttons.push([Button.inline("❓ Didn't get the code?", Buffer.from(`auth_resend:${nonce}`))]);
+    if (delivery.canResend) {
+        buttons.push([Button.inline("🔄 Resend Code", Buffer.from(`auth_resend:${nonce}`))]);
+    }
 
     return {
         text: lines.join("\n"),

@@ -4,6 +4,7 @@ import { TelegramClient } from "telegram";
 import { RedisPool } from "../../data/redis/clients";
 import { redisFlow } from "../../data/redis/flow";
 import { redisLocks } from "../../data/redis/locks";
+import { DmFlowCoordinator } from "../../telegram/bot/flow-coordinator";
 import { OtpDeliveryDetails } from "./code-delivery";
 
 export type LoginState =
@@ -24,22 +25,28 @@ export type LoginState =
 
 export interface ActiveLoginSession {
     userId: string;
+    chatId?: string;
     attemptId: string;
     nonce: string;
     state: LoginState;
     clientInstance?: TelegramClient;
     promptMessageId?: number;
+    qrMessageId?: number;
     countryIso?: CountryCode;
+    detectedCountryIso?: CountryCode;
     countrySearchQuery?: string;
     countryPage?: number;
     pendingDigits?: string;
+    hadInternationalPrefix?: boolean;
     e164Phone?: string;
     maskedPhone?: string;
     phoneCodeHash?: string;
     delivery?: OtpDeliveryDetails;
     keypadBuffer: string;
+    invalidCodeAttempts?: number;
     resendAvailableAt?: number;
     qrCancelled?: boolean;
+    qrWakeup?: () => void;
     isProcessing?: boolean;
     createdAt: number;
     lastActiveAt: number;
@@ -47,19 +54,23 @@ export interface ActiveLoginSession {
 
 interface PersistedLoginStatePayload {
     userId: string;
+    chatId?: string;
     attemptId: string;
     nonce: string;
     state: LoginState;
     promptMessageId?: number;
+    qrMessageId?: number;
     countryIso?: CountryCode;
+    detectedCountryIso?: CountryCode;
     countrySearchQuery?: string;
     countryPage?: number;
     pendingDigits?: string;
+    hadInternationalPrefix?: boolean;
     e164Phone?: string;
     maskedPhone?: string;
     phoneCodeHash?: string;
     delivery?: OtpDeliveryDetails;
-    keypadBuffer: string;
+    invalidCodeAttempts?: number;
     resendAvailableAt?: number;
     createdAt: number;
     lastActiveAt: number;
@@ -74,19 +85,34 @@ function redisKey(userId: string): string {
     return `login:${userId}`;
 }
 
+export function initLoginFlowCoordinator(): void {
+    DmFlowCoordinator.register("connect_login", async (userId) => {
+        if (userId) {
+            await terminateLoginSession(userId, "CANCELLED");
+        } else {
+            for (const uid of Array.from(activeSessions.keys())) {
+                await terminateLoginSession(uid, "CANCELLED");
+            }
+        }
+    });
+}
+
 export function createFreshLoginSession(
     userId: string,
     initialState: LoginState = "PHONE_INPUT",
-    promptMessageId?: number
+    promptMessageId?: number,
+    chatId?: string
 ): ActiveLoginSession {
     const now = Date.now();
     const session: ActiveLoginSession = {
         userId,
+        chatId: chatId || userId,
         attemptId: crypto.randomUUID(),
         nonce: crypto.randomBytes(6).toString("hex"),
         state: initialState,
         promptMessageId,
         keypadBuffer: "",
+        invalidCodeAttempts: 0,
         createdAt: now,
         lastActiveAt: now
     };
@@ -97,22 +123,28 @@ export function createFreshLoginSession(
 export async function persistLoginSession(session: ActiveLoginSession): Promise<void> {
     session.lastActiveAt = Date.now();
     activeSessions.set(session.userId, session);
+    await DmFlowCoordinator.activate(session.userId, "connect_login");
 
+    // Never persist raw OTP digits in external flow storage
     const payload: PersistedLoginStatePayload = {
         userId: session.userId,
+        chatId: session.chatId,
         attemptId: session.attemptId,
         nonce: session.nonce,
         state: session.state,
         promptMessageId: session.promptMessageId,
+        qrMessageId: session.qrMessageId,
         countryIso: session.countryIso,
+        detectedCountryIso: session.detectedCountryIso,
         countrySearchQuery: session.countrySearchQuery,
         countryPage: session.countryPage,
         pendingDigits: session.pendingDigits,
+        hadInternationalPrefix: session.hadInternationalPrefix,
         e164Phone: session.e164Phone,
         maskedPhone: session.maskedPhone,
         phoneCodeHash: session.phoneCodeHash,
         delivery: session.delivery,
-        keypadBuffer: session.keypadBuffer,
+        invalidCodeAttempts: session.invalidCodeAttempts,
         resendAvailableAt: session.resendAvailableAt,
         createdAt: session.createdAt,
         lastActiveAt: session.lastActiveAt
@@ -144,7 +176,7 @@ export async function loadLoginSession(userId: string): Promise<ActiveLoginSessi
 
     const restored: ActiveLoginSession = {
         ...persisted,
-        keypadBuffer: persisted.keypadBuffer || "",
+        keypadBuffer: "",
         isProcessing: false
     };
     activeSessions.set(userId, restored);
@@ -159,6 +191,13 @@ export async function terminateLoginSession(
     if (existing) {
         existing.state = terminalState;
         existing.qrCancelled = true;
+        existing.keypadBuffer = "";
+        if (typeof existing.qrWakeup === "function") {
+            try {
+                existing.qrWakeup();
+            } catch {}
+            existing.qrWakeup = undefined;
+        }
         if (existing.clientInstance) {
             await existing.clientInstance.disconnect().catch(() => {});
             existing.clientInstance = undefined;

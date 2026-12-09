@@ -69,7 +69,7 @@ export function buildMainDashboard(params: DashboardParams): ScreenOutput {
     const buttons = [
         [
             Button.inline(
-                isConnected ? "🟢 Manage Session" : "⚡ Connect",
+                isConnected ? "🟢 Manage Session" : "Connect 🧸",
                 Buffer.from(isConnected ? "menu_manage" : "menu_connect")
             )
         ],

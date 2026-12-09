@@ -9,6 +9,8 @@ export interface NumberedFaqItem {
     record: FaqQuestionRecord;
 }
 
+let lastFaqCreatedMs = 0;
+
 export class FaqRepo {
     public static async listAllOrdered(): Promise<FaqQuestionRecord[]> {
         const { faqs } = getHelpCollections();
@@ -107,7 +109,9 @@ export class FaqRepo {
             return { number: idx + 1, record: duplicate };
         }
 
-        const now = new Date();
+        const nowMs = Math.max(Date.now(), lastFaqCreatedMs + 1);
+        lastFaqCreatedMs = nowMs;
+        const now = new Date(nowMs);
         const record: FaqQuestionRecord = {
             questionId: `faq_${crypto.randomBytes(6).toString("hex")}`,
             questionText,

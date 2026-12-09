@@ -179,7 +179,15 @@ export interface PaginatedCountries {
     query: string;
 }
 
-export function paginateCountries(query: string, page = 0, pageSize = 8): PaginatedCountries {
+export const COUNTRY_MATRIX_ROWS = 5;
+export const COUNTRY_MATRIX_COLS = 2;
+export const COUNTRY_PAGE_SIZE = COUNTRY_MATRIX_ROWS * COUNTRY_MATRIX_COLS; // 10 per page
+
+export function paginateCountries(
+    query: string,
+    page = 0,
+    pageSize = COUNTRY_PAGE_SIZE
+): PaginatedCountries {
     const matches = searchCountries(query);
     const totalItems = matches.length;
     const totalPages = Math.max(1, Math.ceil(totalItems / pageSize));

@@ -84,6 +84,6 @@ describe("Samosa Phase 6 Batch 1 — System, Menus, Login & Support Suite", () =
             "SamosaBot"
         );
         assert.equal(routed, true);
-        assert.ok(editedText.includes("Connect Telegram Account"));
+        assert.ok(editedText.includes("Connect Your Assistant"));
     });
 });

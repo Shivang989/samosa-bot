@@ -18,32 +18,33 @@ export interface NormalizedPhoneResult {
     countryName?: string;
     countryFlag?: string;
     rawDigits?: string;
-    wasInferred?: boolean;
+    nationalDigits?: string;
+    hadInternationalPrefix?: boolean;
     countryConflict?: boolean;
     sharedRegionOptions?: CountryCode[];
     error?: string;
 }
 
 const UNICODE_DIGIT_RANGES: Array<[number, number]> = [
-    [0x0660, 0x0669], // Arabic-Indic
-    [0x06f0, 0x06f9], // Extended Arabic-Indic
-    [0x07c0, 0x07c9], // NKo
-    [0x0966, 0x096f], // Devanagari
-    [0x09e6, 0x09ef], // Bengali
-    [0x0a66, 0x0a6f], // Gurmukhi
-    [0x0ae6, 0x0aef], // Gujarati
-    [0x0b66, 0x0b6f], // Oriya
-    [0x0be6, 0x0bef], // Tamil
-    [0x0c66, 0x0c6f], // Telugu
-    [0x0ce6, 0x0cef], // Kannada
-    [0x0d66, 0x0d6f], // Malayalam
-    [0x0e50, 0x0e59], // Thai
-    [0x0ed0, 0x0ed9], // Lao
-    [0x0f20, 0x0f29], // Tibetan
-    [0x1040, 0x1049], // Myanmar
-    [0x17e0, 0x17e9], // Khmer
-    [0x1810, 0x1819], // Mongolian
-    [0xff10, 0xff19]  // Fullwidth
+    [0x0660, 0x0669],
+    [0x06f0, 0x06f9],
+    [0x07c0, 0x07c9],
+    [0x0966, 0x096f],
+    [0x09e6, 0x09ef],
+    [0x0a66, 0x0a6f],
+    [0x0ae6, 0x0aef],
+    [0x0b66, 0x0b6f],
+    [0x0be6, 0x0bef],
+    [0x0c66, 0x0c6f],
+    [0x0ce6, 0x0cef],
+    [0x0d66, 0x0d6f],
+    [0x0e50, 0x0e59],
+    [0x0ed0, 0x0ed9],
+    [0x0f20, 0x0f29],
+    [0x1040, 0x1049],
+    [0x17e0, 0x17e9],
+    [0x1810, 0x1819],
+    [0xff10, 0xff19]
 ];
 
 export function normalizeUnicodeDigits(input: string): string {
@@ -89,7 +90,7 @@ export function normalizeInternationalPhone(
         return {
             status: "INVALID",
             valid: false,
-            error: "Phone number cannot be empty."
+            error: "Phone number cannot be empty. Please send a valid phone number."
         };
     }
 
@@ -97,7 +98,7 @@ export function normalizeInternationalPhone(
         return {
             status: "INVALID",
             valid: false,
-            error: "Phone number must contain only digits and standard symbols (+, spaces, hyphens, parentheses)."
+            error: "Invalid phone number. Send digits with your country code (e.g., +91 9876543210)."
         };
     }
 
@@ -106,7 +107,7 @@ export function normalizeInternationalPhone(
         return {
             status: "INVALID",
             valid: false,
-            error: "Invalid characters in phone number. Send digits with your country code (e.g., +91 98765 43210)."
+            error: "Invalid phone number. Use only digits, spaces, hyphens, or a leading +."
         };
     }
 
@@ -124,7 +125,7 @@ export function normalizeInternationalPhone(
             status: "INVALID",
             valid: false,
             rawDigits: digitsOnly,
-            error: "Phone number length is invalid or incomplete. Include your country code (e.g., +44 7911 123456)."
+            error: "Invalid phone number length. Check the digits and try again."
         };
     }
 
@@ -136,7 +137,7 @@ export function normalizeInternationalPhone(
                 status: "INVALID",
                 valid: false,
                 rawDigits: digitsOnly,
-                error: "That phone number is not valid for the specified country code. Please check the digits and try again."
+                error: "Invalid phone number for that country code. Check the digits and try again."
             };
         }
 
@@ -160,10 +161,10 @@ export function normalizeInternationalPhone(
 
         const countryConflict = Boolean(
             selectedCountry &&
-            isSupportedCountry(selectedCountry) &&
-            resolvedIso &&
-            selectedCountry !== resolvedIso &&
-            getCountryCallingCode(selectedCountry) !== cc
+                isSupportedCountry(selectedCountry) &&
+                resolvedIso &&
+                selectedCountry !== resolvedIso &&
+                getCountryCallingCode(selectedCountry) !== cc
         );
 
         const meta = getCountryByIso(resolvedIso);
@@ -177,18 +178,19 @@ export function normalizeInternationalPhone(
             countryName: meta?.name,
             countryFlag: meta?.flag,
             rawDigits: digitsOnly,
-            wasInferred: false,
+            nationalDigits: String(parsed.nationalNumber || ""),
+            hadInternationalPrefix: true,
             countryConflict,
             sharedRegionOptions
         };
     }
 
-    // 2. National format when user explicitly selected a country
+    // 2. National digits when user explicitly selected a country
     if (selectedCountry && isSupportedCountry(selectedCountry)) {
         const callingCode = getCountryCallingCode(selectedCountry);
         const meta = getCountryByIso(selectedCountry);
 
-        // Parse as national number in the selected country first (preserves national trunk prefixes like 07911 -> +447911)
+        // Parse as national number first (never duplicates country code; handles national trunk '0')
         const parsedNational = parsePhoneNumberFromString(digitsOnly, selectedCountry);
         if (parsedNational && parsedNational.isValid()) {
             const e164 = parsedNational.number;
@@ -202,26 +204,29 @@ export function normalizeInternationalPhone(
                 countryName: meta?.name,
                 countryFlag: meta?.flag,
                 rawDigits: digitsOnly,
-                wasInferred: false
+                nationalDigits: String(parsedNational.nationalNumber || ""),
+                hadInternationalPrefix: false
             };
         }
 
-        // If the user typed the selected country's calling code without '+' (e.g., 919876543210 with IN selected)
+        // If user included the calling code without "+" (e.g., 919876543210 with IN selected)
         if (digitsOnly.startsWith(callingCode)) {
-            const parsedWithCc = parsePhoneNumberFromString(`+${digitsOnly}`);
-            if (parsedWithCc && parsedWithCc.isValid()) {
-                const e164 = parsedWithCc.number;
+            const withoutCc = digitsOnly.slice(callingCode.length);
+            const parsedStripped = parsePhoneNumberFromString(withoutCc, selectedCountry);
+            if (parsedStripped && parsedStripped.isValid()) {
+                const e164 = parsedStripped.number;
                 return {
                     status: "VALID",
                     valid: true,
                     e164,
                     masked: maskPhoneNumber(e164),
-                    countryCode: parsedWithCc.countryCallingCode,
+                    countryCode: parsedStripped.countryCallingCode,
                     countryIso: selectedCountry,
                     countryName: meta?.name,
                     countryFlag: meta?.flag,
                     rawDigits: digitsOnly,
-                    wasInferred: true
+                    nationalDigits: String(parsedStripped.nationalNumber || ""),
+                    hadInternationalPrefix: false
                 };
             }
         }
@@ -230,16 +235,18 @@ export function normalizeInternationalPhone(
             status: "INVALID",
             valid: false,
             rawDigits: digitsOnly,
-            error: `That number is not valid for ${meta ? `${meta.flag} ${meta.name}` : selectedCountry} (+${callingCode}). Check the digits or enter a full international number starting with +.`
+            error: `Invalid phone number for ${meta ? `${meta.flag} ${meta.name} (+${callingCode})` : selectedCountry}.`
         };
     }
 
-    // 3. No "+" or "00" prefix and no country selected -> NEVER guess!
+    // 3. No "+" or "00" prefix and no country selected -> never assume a country code
     return {
         status: "NEEDS_COUNTRY",
         valid: false,
         rawDigits: digitsOnly,
+        nationalDigits: digitsOnly,
         masked: maskPhoneNumber(digitsOnly),
-        error: "Please select your country first or include your international calling code (e.g., +91 98765 43210)."
+        hadInternationalPrefix: false,
+        error: "No country code detected. Please select your country manually."
     };
 }

@@ -341,7 +341,7 @@ describe("Samosa Manage Session Dashboard Redesign — Comprehensive Suite", () 
             // 5. Back returns to main Samosa menu without altering state
             await ButtonRouter.route(makeEvent("menu_home"), {} as any, "SamosaBot");
             assert.ok(lastEdit?.text.includes("𝐒𝐀𝐌𝐎𝐒𝐀 𝐀𝐒𝐒𝐈𝐒𝐓𝐀𝐍𝐓"));
-            assert.ok(lastEdit?.buttons.some((row: any[]) => row.some((b: any) => b.text === "⚡ Connect")));
+            assert.ok(lastEdit?.buttons.some((row: any[]) => row.some((b: any) => b.text === "Connect 🧸")));
         } finally {
             (UserAccounts as any).isUserConnected = origIsConnected;
             (UserAccounts as any).getIdentity = origGetIdentity;
