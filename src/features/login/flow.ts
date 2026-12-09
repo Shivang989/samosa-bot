@@ -472,13 +472,9 @@ async function finalizeAuthorizedAccount(
         resolvedPeers.delete(expectedUserId);
 
         const successText = [
-            "✅ Successfully Connected!",
+            "✅ Successfully Connected! 🥳",
             "",
-            "Your Telegram account is now connected to Samosa.",
-            "",
-            "You can now use your Userbot features.",
-            "",
-            "Try these commands:",
+            "🔰 Try these commands:",
             "",
             "\".ping\"",
             "\".help\""
@@ -489,7 +485,7 @@ async function finalizeAuthorizedAccount(
             targetPeer: replyPeer,
             session,
             text: successText,
-            buttons: [[Button.inline("Back to Main Menu", Buffer.from("menu_home"))]]
+            buttons: [[Button.inline("Back to Main Menu ↪️", Buffer.from("menu_home"))]]
         });
     } catch (err: unknown) {
         const msg = err instanceof Error ? err.message : String(err);
@@ -505,7 +501,7 @@ async function finalizeAuthorizedAccount(
             targetPeer: replyPeer,
             session,
             text: `❌ **Connection Failed:** ${msg}`,
-            buttons: [[Button.inline("Back to Main Menu", Buffer.from("menu_home"))]]
+            buttons: [[Button.inline("Back to Main Menu ↪️", Buffer.from("menu_home"))]]
         });
     }
 }
@@ -553,7 +549,7 @@ async function dispatchCodeRequestForValidatedPhone(
                 session,
                 event: sourceEvent,
                 text: buildRateLimitCooldownMessage(rl.remainingSeconds),
-                buttons: [[Button.inline("Back to Main Menu", Buffer.from("menu_home"))]]
+                buttons: [[Button.inline("Back to Main Menu ↪️", Buffer.from("menu_home"))]]
             });
             return;
         }
