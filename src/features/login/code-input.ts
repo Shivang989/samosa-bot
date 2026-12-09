@@ -39,21 +39,22 @@ export function buildOtpVerificationScreen(params: {
         statusBanner
     } = params;
 
-    const header = resent
-        ? "✅ **Login Code Resent**\nCheck your Telegram and enter your code."
-        : "Check your Telegram and enter your code.";
-
     const lines = [
-        header,
+        "🔐 Enter Telegram Login Code",
         "━━━━━━━━━━━━━━━━━━━━━━",
-        `• **Account:** \`${maskedPhone}\``,
-        `• **Delivery:** ${delivery.label}`,
         "",
-        delivery.instructions
+        resent
+            ? "📩 A new login code has been requested for your Telegram account."
+            : "📩 A login code has been requested for your Telegram account.",
+        "",
+        "Enter the code you received in Telegram.",
+        "",
+        `• **Account:** \`${maskedPhone}\``,
+        `• **Delivery:** ${delivery.label}`
     ];
 
     if (delivery.codeLength) {
-        lines.push("", `• **Expected Length:** ${delivery.codeLength} digits`);
+        lines.push(`• **Code Length:** ${delivery.codeLength} digits`);
     }
 
     if (delivery.canResend && delivery.nextChannelLabel) {
@@ -65,7 +66,7 @@ export function buildOtpVerificationScreen(params: {
             remainingSec && remainingSec > 0
                 ? ` (available in ${formatRemainingTime(remainingSec)})`
                 : " (ready now)";
-        lines.push(`• **Alternate Delivery:** ${delivery.nextChannelLabel}${timing}`);
+        lines.push(`• **Next Option:** ${delivery.nextChannelLabel}${timing}`);
     }
 
     if (statusBanner) {
@@ -75,11 +76,10 @@ export function buildOtpVerificationScreen(params: {
     if (delivery.isNumeric) {
         lines.push(
             "",
-            `🔢 **Entered Code:** \`${formatMaskedKeypadInput(keypadBuffer, delivery.codeLength)}\``,
-            "_Use the keypad below or send the code directly in this chat._"
+            `🔢 **Entered Code:** \`${formatMaskedKeypadInput(keypadBuffer, delivery.codeLength)}\``
         );
     } else {
-        lines.push("", "_Send the verification word or phrase in this chat._");
+        lines.push("", `💬 ${delivery.instructions}`);
     }
 
     const buttons: ReturnType<typeof Button.inline>[][] = [];
@@ -101,7 +101,7 @@ export function buildOtpVerificationScreen(params: {
             Button.inline("9", Buffer.from(`auth_kp:${nonce}:9`))
         ]);
         buttons.push([
-            Button.inline("Delete Last", Buffer.from(`auth_kp:${nonce}:back`)),
+            Button.inline("Backspace", Buffer.from(`auth_kp:${nonce}:back`)),
             Button.inline("0", Buffer.from(`auth_kp:${nonce}:0`)),
             Button.inline("Clear", Buffer.from(`auth_kp:${nonce}:clear`))
         ]);

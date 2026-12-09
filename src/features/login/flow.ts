@@ -7,7 +7,7 @@ import { BotEvents } from "../../telegram/bot/events";
 import { ButtonRouter } from "../../telegram/router/buttons";
 import { BotMessageContext } from "../../telegram/types";
 import { UserAccounts } from "../../telegram/user/accounts";
-import { buildMainDashboard, editMenuMessage } from "../menus/screens";
+import { buildMainDashboard } from "../menus/screens";
 import { applyKeypadAction, buildOtpVerificationScreen } from "./code-input";
 import { createLoginClient, requestTelegramOtp, verifyTelegramOtp } from "./code-request";
 import { attemptResendVerificationCode } from "./code-resend";
@@ -30,10 +30,12 @@ import {
     createFreshLoginSession,
     getActiveLoginStateForTest,
     initLoginFlowCoordinator,
+    isLoginSessionActive,
     loadLoginSession,
     persistLoginSession,
     releaseLoginMutex,
-    terminateLoginSession
+    terminateLoginSession,
+    transitionLoginState
 } from "./state";
 import { fetchTwoFaHint, verifyTelegramTwoFa } from "./two-step";
 
@@ -41,20 +43,83 @@ export { clearLoginState } from "./state-compat";
 export { getActiveLoginStateForTest };
 
 const MAX_INVALID_OTP_ATTEMPTS = 5;
+const resolvedPeers = new Map<string, any>();
+
+function normalizePeerForClient(rawPeer: any, fallbackUserId: string): any {
+    if (!rawPeer) {
+        return /^\d+$/.test(fallbackUserId) ? Number(fallbackUserId) : fallbackUserId;
+    }
+    if (typeof rawPeer === "string") {
+        return /^\d+$/.test(rawPeer) ? Number(rawPeer) : rawPeer;
+    }
+    if (typeof rawPeer === "number" || typeof rawPeer === "bigint") {
+        return rawPeer;
+    }
+    if (rawPeer?.className === "PeerUser" && rawPeer.userId !== undefined) {
+        const uid = String(rawPeer.userId);
+        return /^\d+$/.test(uid) ? Number(uid) : uid;
+    }
+    return rawPeer;
+}
+
+async function resolveCallbackPeer(ctx: any): Promise<any> {
+    if (typeof ctx.event?.getInputChat === "function") {
+        try {
+            const inputChat = await ctx.event.getInputChat();
+            if (inputChat) {
+                resolvedPeers.set(ctx.userId, inputChat);
+                return inputChat;
+            }
+        } catch (err: unknown) {
+            logger.debug("login_flow", "callback_get_input_chat_fallback", {
+                userId: ctx.userId,
+                message: err instanceof Error ? err.message : String(err)
+            });
+        }
+    }
+    if (resolvedPeers.has(ctx.userId)) {
+        return resolvedPeers.get(ctx.userId);
+    }
+    const peer = normalizePeerForClient(
+        ctx.event?.chatId ?? ctx.event?.peerId ?? ctx.userId,
+        ctx.userId
+    );
+    resolvedPeers.set(ctx.userId, peer);
+    return peer;
+}
+
+async function ackCallbackSafely(event: any, message?: string, alert = false): Promise<void> {
+    if (typeof event?.answer !== "function") return;
+    try {
+        await event.answer(message ? { message, alert } : undefined);
+    } catch (err: unknown) {
+        logger.debug("login_flow", "callback_answer_skipped", {
+            message: err instanceof Error ? err.message : String(err)
+        });
+    }
+}
 
 async function deleteSensitiveMessage(message: any, botClient: TelegramClient): Promise<boolean> {
     if (typeof message?.delete === "function") {
         try {
             await message.delete({ revoke: true });
             return true;
-        } catch {}
+        } catch (err: unknown) {
+            logger.debug("login_flow", "message_delete_direct_failed", {
+                message: err instanceof Error ? err.message : String(err)
+            });
+        }
     }
     try {
         if (message?.id && message?.peerId && typeof botClient?.deleteMessages === "function") {
             await botClient.deleteMessages(message.peerId, [message.id], { revoke: true });
             return true;
         }
-    } catch {}
+    } catch (err: unknown) {
+        logger.debug("login_flow", "message_delete_by_id_failed", {
+            message: err instanceof Error ? err.message : String(err)
+        });
+    }
     return false;
 }
 
@@ -64,44 +129,103 @@ async function notifyOwnersOfApiCredentialIssue(botClient: TelegramClient, reaso
             .sendMessage(ownerId, {
                 message: `🚨 **Samosa Auth Configuration Alert**\n━━━━━━━━━━━━━━━━━━━━━━\n${reason}`
             })
-            .catch(() => {});
+            .catch((err: unknown) => {
+                logger.warn("login_flow", "owner_alert_send_failed", {
+                    ownerId,
+                    message: err instanceof Error ? err.message : String(err)
+                });
+            });
     }
 }
 
-async function updateAuthPrompt(
-    botClient: TelegramClient,
-    targetPeer: any,
-    session: ActiveLoginSession,
-    text: string,
-    buttons: ReturnType<typeof Button.inline>[][]
-): Promise<void> {
-    if (session.promptMessageId && typeof session.promptMessageId === "number") {
+async function renderPromptScreen(params: {
+    botClient: TelegramClient;
+    targetPeer: any;
+    session?: ActiveLoginSession;
+    event?: any;
+    text: string;
+    buttons: ReturnType<typeof Button.inline>[][];
+}): Promise<void> {
+    const { botClient, targetPeer, session, event, text, buttons } = params;
+
+    // 1. If triggered from a callback query, edit directly via event.edit() first
+    if (typeof event?.edit === "function") {
         try {
-            await botClient.editMessage(targetPeer, {
+            await event.edit({ text, message: text, buttons });
+            const msgId = event?.messageId ?? event?.query?.msgId;
+            if (session && typeof msgId === "number") {
+                session.promptMessageId = msgId;
+            }
+            return;
+        } catch (err: unknown) {
+            const msg = err instanceof Error ? err.message : String(err);
+            if (msg.includes("MESSAGE_NOT_MODIFIED")) {
+                return;
+            }
+            logger.warn("login_flow", "event_edit_fallback_to_client", {
+                userId: session?.userId,
+                attemptId: session?.attemptId,
+                message: msg
+            });
+        }
+    }
+
+    const peer = normalizePeerForClient(targetPeer, session?.userId || "");
+
+    // 2. Edit tracked prompt message via botClient.editMessage()
+    if (session?.promptMessageId && typeof session.promptMessageId === "number" && typeof botClient.editMessage === "function") {
+        try {
+            await botClient.editMessage(peer, {
                 message: session.promptMessageId,
                 text,
                 buttons
             });
             return;
-        } catch {}
+        } catch (err: unknown) {
+            const msg = err instanceof Error ? err.message : String(err);
+            if (msg.includes("MESSAGE_NOT_MODIFIED")) {
+                return;
+            }
+            logger.warn("login_flow", "client_edit_fallback_to_send", {
+                userId: session.userId,
+                attemptId: session.attemptId,
+                message: msg
+            });
+        }
     }
+
+    // 3. Fallback to sending a new message and updating promptMessageId
     try {
-        const sent: any = await botClient.sendMessage(targetPeer, { message: text, buttons });
-        if (sent?.id && typeof sent.id === "number") {
+        const sent: any = await botClient.sendMessage(peer, { message: text, buttons });
+        if (session && typeof sent?.id === "number") {
             session.promptMessageId = sent.id;
-            await persistLoginSession(session);
+            if (isLoginSessionActive(session)) {
+                await persistLoginSession(session);
+            }
         }
     } catch (err: unknown) {
         const errMsg = err instanceof Error ? err.message : String(err);
+        logger.error("login_flow", "send_prompt_message_failed", {
+            userId: session?.userId,
+            attemptId: session?.attemptId,
+            message: errMsg
+        });
         if (errMsg.includes("ENTITY_BOUNDS_INVALID")) {
             try {
                 const plainText = text.replace(/\*\*|`/g, "");
-                const sent: any = await botClient.sendMessage(targetPeer, { message: plainText, buttons });
-                if (sent?.id && typeof sent.id === "number") {
+                const sent: any = await botClient.sendMessage(peer, { message: plainText, buttons });
+                if (session && typeof sent?.id === "number") {
                     session.promptMessageId = sent.id;
-                    await persistLoginSession(session);
+                    if (isLoginSessionActive(session)) {
+                        await persistLoginSession(session);
+                    }
                 }
-            } catch {}
+            } catch (plainErr: unknown) {
+                logger.error("login_flow", "send_plain_prompt_failed", {
+                    userId: session?.userId,
+                    message: plainErr instanceof Error ? plainErr.message : String(plainErr)
+                });
+            }
         }
     }
 }
@@ -270,25 +394,60 @@ function buildCountryConflictScreen(params: {
     return { text: lines.join("\n"), buttons };
 }
 
+async function restartExpiredConnectFlow(
+    ctx: any,
+    notice = "Your previous connection session expired. Please send your phone number again."
+): Promise<void> {
+    const peer = await resolveCallbackPeer(ctx);
+    const rawMsgId = ctx.event?.messageId ?? ctx.event?.query?.msgId;
+    const chatId = String(ctx.event?.chatId || ctx.userId);
+    await terminateLoginSession(ctx.userId, "EXPIRED");
+    const fresh = createFreshLoginSession(
+        ctx.userId,
+        "WAITING_FOR_PHONE",
+        typeof rawMsgId === "number" ? rawMsgId : undefined,
+        chatId
+    );
+    await persistLoginSession(fresh);
+    const view = buildConnectEntryScreen(fresh.nonce, notice);
+    await renderPromptScreen({
+        botClient: ctx.bot,
+        targetPeer: peer,
+        session: fresh,
+        event: ctx.event,
+        text: view.text,
+        buttons: view.buttons
+    });
+}
+
 async function finalizeAuthorizedAccount(
     session: ActiveLoginSession,
     botClient: TelegramClient,
     expectedUserId: string,
     replyPeer: any
 ): Promise<void> {
+    if (!isLoginSessionActive(session)) {
+        return;
+    }
+
     const authenticatedClient = session.clientInstance!;
     try {
         const me: any = await authenticatedClient.getMe();
+        if (!isLoginSessionActive(session)) {
+            return;
+        }
+
         const authenticatedId = String(me.id).trim();
         if (authenticatedId !== String(expectedUserId).trim()) {
             await terminateLoginSession(expectedUserId, "AUTHENTICATION_FAILED");
-            await updateAuthPrompt(
+            resolvedPeers.delete(expectedUserId);
+            await renderPromptScreen({
                 botClient,
-                replyPeer,
+                targetPeer: replyPeer,
                 session,
-                `🚨 **Account Mismatch:** Logged into \`${authenticatedId}\`, expected \`${expectedUserId}\`. Aborted.`,
-                [[Button.inline("Back to Main Menu", Buffer.from("menu_home"))]]
-            );
+                text: `🚨 **Account Mismatch:** Logged into \`${authenticatedId}\`, expected \`${expectedUserId}\`. Aborted.`,
+                buttons: [[Button.inline("Back to Main Menu", Buffer.from("menu_home"))]]
+            });
             return;
         }
 
@@ -308,7 +467,9 @@ async function finalizeAuthorizedAccount(
             e164Phone: session.e164Phone
         });
 
-        await terminateLoginSession(expectedUserId, "SUCCESS");
+        transitionLoginState(session, "CONNECTED", "session_activated");
+        await terminateLoginSession(expectedUserId, "CONNECTED");
+        resolvedPeers.delete(expectedUserId);
 
         const successText = [
             "✅ Successfully Connected!",
@@ -323,38 +484,57 @@ async function finalizeAuthorizedAccount(
             "\".help\""
         ].join("\n");
 
-        await updateAuthPrompt(
+        await renderPromptScreen({
             botClient,
-            replyPeer,
+            targetPeer: replyPeer,
             session,
-            successText,
-            [[Button.inline("Back to Main Menu", Buffer.from("menu_home"))]]
-        );
+            text: successText,
+            buttons: [[Button.inline("Back to Main Menu", Buffer.from("menu_home"))]]
+        });
     } catch (err: unknown) {
         const msg = err instanceof Error ? err.message : String(err);
+        logger.error("login_flow", "finalize_account_failed", {
+            userId: expectedUserId,
+            attemptId: session.attemptId,
+            message: msg
+        });
         await terminateLoginSession(expectedUserId, "AUTHENTICATION_FAILED");
-        await updateAuthPrompt(
+        resolvedPeers.delete(expectedUserId);
+        await renderPromptScreen({
             botClient,
-            replyPeer,
+            targetPeer: replyPeer,
             session,
-            `❌ **Connection Failed:** ${msg}`,
-            [[Button.inline("Back to Main Menu", Buffer.from("menu_home"))]]
-        );
+            text: `❌ **Connection Failed:** ${msg}`,
+            buttons: [[Button.inline("Back to Main Menu", Buffer.from("menu_home"))]]
+        });
     }
 }
 
 async function dispatchCodeRequestForValidatedPhone(
     botClient: TelegramClient,
     targetPeer: any,
-    session: ActiveLoginSession
+    session: ActiveLoginSession,
+    sourceEvent?: any
 ): Promise<void> {
-    if (!session.e164Phone) {
+    if (!session.e164Phone || !isLoginSessionActive(session)) {
+        return;
+    }
+
+    if (session.isProcessing || session.state === "SENDING_CODE") {
+        logger.info("login_flow", "duplicate_send_code_ignored", {
+            userId: session.userId,
+            attemptId: session.attemptId
+        });
         return;
     }
 
     const lockKey = `login_send:${session.userId}`;
     const locked = await acquireLoginMutex(lockKey, 15);
     if (!locked) {
+        logger.info("login_flow", "send_code_mutex_busy", {
+            userId: session.userId,
+            attemptId: session.attemptId
+        });
         return;
     }
 
@@ -362,39 +542,69 @@ async function dispatchCodeRequestForValidatedPhone(
 
     try {
         const rl = await loginRateLimiter.checkAndConsumeCodeRequest(session.userId, session.e164Phone);
+        if (!isLoginSessionActive(session)) return;
+
         if (!rl.allowed && rl.remainingSeconds) {
             await terminateLoginSession(session.userId, "RATE_LIMITED");
-            await updateAuthPrompt(
+            resolvedPeers.delete(session.userId);
+            await renderPromptScreen({
                 botClient,
                 targetPeer,
                 session,
-                buildRateLimitCooldownMessage(rl.remainingSeconds),
-                [[Button.inline("Back to Main Menu", Buffer.from("menu_home"))]]
-            );
+                event: sourceEvent,
+                text: buildRateLimitCooldownMessage(rl.remainingSeconds),
+                buttons: [[Button.inline("Back to Main Menu", Buffer.from("menu_home"))]]
+            });
             return;
         }
 
         session.isProcessing = true;
-        session.state = "REQUESTING_CODE";
+        transitionLoginState(session, "SENDING_CODE", "dispatching_send_code");
         const maskedPhone = session.maskedPhone || maskPhoneNumber(session.e164Phone);
         session.maskedPhone = maskedPhone;
         await persistLoginSession(session);
 
-        await updateAuthPrompt(
+        await renderPromptScreen({
             botClient,
             targetPeer,
             session,
-            `Sending code to your Telegram account...\n\n• **Account:** \`${maskedPhone}\``,
-            cancelButtons
-        );
+            event: sourceEvent,
+            text: `⏳ Sending login code to your Telegram account...\n\n• **Account:** \`${maskedPhone}\``,
+            buttons: cancelButtons
+        });
 
         if (session.clientInstance) {
-            await session.clientInstance.disconnect().catch(() => {});
+            const oldClient = session.clientInstance;
             session.clientInstance = undefined;
+            await oldClient.disconnect().catch((discErr: unknown) => {
+                logger.warn("login_flow", "old_client_disconnect_error", {
+                    userId: session.userId,
+                    message: discErr instanceof Error ? discErr.message : String(discErr)
+                });
+            });
         }
 
         const tempClient = await createLoginClient();
+        if (!isLoginSessionActive(session)) {
+            await tempClient.disconnect().catch((discErr: unknown) => {
+                logger.warn("login_flow", "cancelled_client_disconnect_error", {
+                    userId: session.userId,
+                    message: discErr instanceof Error ? discErr.message : String(discErr)
+                });
+            });
+            return;
+        }
+
         const otpRes = await requestTelegramOtp(tempClient, session.e164Phone);
+        if (!isLoginSessionActive(session)) {
+            await tempClient.disconnect().catch((discErr: unknown) => {
+                logger.warn("login_flow", "post_send_cancelled_disconnect_error", {
+                    userId: session.userId,
+                    message: discErr instanceof Error ? discErr.message : String(discErr)
+                });
+            });
+            return;
+        }
 
         session.clientInstance = tempClient;
         session.pendingDigits = undefined;
@@ -413,7 +623,7 @@ async function dispatchCodeRequestForValidatedPhone(
             otpRes.delivery.canResend && otpRes.delivery.timeoutSeconds
                 ? Date.now() + otpRes.delivery.timeoutSeconds * 1000
                 : undefined;
-        session.state = "AWAITING_CODE";
+        transitionLoginState(session, "WAITING_FOR_CODE", "send_code_confirmed");
         session.isProcessing = false;
         await persistLoginSession(session);
 
@@ -425,17 +635,34 @@ async function dispatchCodeRequestForValidatedPhone(
             resendAvailableAt: session.resendAvailableAt,
             resent: false
         });
-        await updateAuthPrompt(botClient, targetPeer, session, screen.text, screen.buttons);
+        await renderPromptScreen({
+            botClient,
+            targetPeer,
+            session,
+            text: screen.text,
+            buttons: screen.buttons
+        });
     } catch (err: unknown) {
         session.isProcessing = false;
         if (session.clientInstance) {
-            await session.clientInstance.disconnect().catch(() => {});
+            const failedClient = session.clientInstance;
             session.clientInstance = undefined;
+            await failedClient.disconnect().catch((discErr: unknown) => {
+                logger.warn("login_flow", "failed_client_disconnect_error", {
+                    userId: session.userId,
+                    message: discErr instanceof Error ? discErr.message : String(discErr)
+                });
+            });
+        }
+
+        if (!isLoginSessionActive(session)) {
+            return;
         }
 
         const mapped = mapTelegramAuthError(err);
         logger.warn("login_flow", "send_code_failed", {
             userId: session.userId,
+            attemptId: session.attemptId,
             maskedPhone: session.maskedPhone,
             category: mapped.category
         });
@@ -451,24 +678,55 @@ async function dispatchCodeRequestForValidatedPhone(
                 mapped.waitSeconds
             );
             await terminateLoginSession(session.userId, "RATE_LIMITED");
-            await updateAuthPrompt(
+            resolvedPeers.delete(session.userId);
+            await renderPromptScreen({
                 botClient,
                 targetPeer,
                 session,
-                buildRateLimitCooldownMessage(cooldownSec),
-                [[Button.inline("Back to Main Menu", Buffer.from("menu_home"))]]
-            );
+                text: buildRateLimitCooldownMessage(cooldownSec),
+                buttons: [[Button.inline("Back to Main Menu", Buffer.from("menu_home"))]]
+            });
             return;
         }
 
-        session.state = "PHONE_INPUT";
+        // Network/API error -> keep validated phone so user can tap Retry immediately or Cancel
+        if (mapped.category === "NETWORK_TIMEOUT" || mapped.category === "SERVER_ERROR") {
+            transitionLoginState(session, "COUNTRY_SELECTION", "send_code_transient_failure");
+            await persistLoginSession(session);
+            await renderPromptScreen({
+                botClient,
+                targetPeer,
+                session,
+                text: [
+                    "⚠️ **Unable to Reach Telegram**",
+                    "━━━━━━━━━━━━━━━━━━━━━━",
+                    mapped.readableReason,
+                    "",
+                    `• **Account:** \`${session.maskedPhone || "••••"}\``
+                ].join("\n"),
+                buttons: [
+                    [Button.inline("🔄 Retry", Buffer.from(`auth_retry_send:${session.nonce}`))],
+                    [Button.inline("Cancel", Buffer.from("auth_cancel"))]
+                ]
+            });
+            return;
+        }
+
+        // Invalid phone number or Telegram rejection -> return to WAITING_FOR_PHONE with clear explanation
+        transitionLoginState(session, "WAITING_FOR_PHONE", "send_code_rejected_phone");
         session.e164Phone = undefined;
         session.maskedPhone = undefined;
         session.pendingDigits = undefined;
         await persistLoginSession(session);
 
         const retryView = buildConnectEntryScreen(session.nonce, mapped.readableReason);
-        await updateAuthPrompt(botClient, targetPeer, session, retryView.text, retryView.buttons);
+        await renderPromptScreen({
+            botClient,
+            targetPeer,
+            session,
+            text: retryView.text,
+            buttons: retryView.buttons
+        });
     } finally {
         await releaseLoginMutex(lockKey);
     }
@@ -480,6 +738,10 @@ async function submitVerificationCode(
     session: ActiveLoginSession,
     rawOtpCode: string
 ): Promise<void> {
+    if (!isLoginSessionActive(session)) {
+        return;
+    }
+
     const cancelButtons = [[Button.inline("Cancel", Buffer.from("auth_cancel"))]];
     const isNumeric = session.delivery?.isNumeric ?? true;
     const normalizedOtp = isNumeric ? rawOtpCode.replace(/\D/g, "") : rawOtpCode.trim();
@@ -501,7 +763,13 @@ async function submitVerificationCode(
                     ? `Please enter the ${expectedLen}-digit verification code.`
                     : "Please enter a valid verification code."
             });
-            await updateAuthPrompt(botClient, targetPeer, session, screen.text, screen.buttons);
+            await renderPromptScreen({
+                botClient,
+                targetPeer,
+                session,
+                text: screen.text,
+                buttons: screen.buttons
+            });
             return;
         }
     } else if (!normalizedOtp) {
@@ -513,17 +781,24 @@ async function submitVerificationCode(
             await dispatchCodeRequestForValidatedPhone(botClient, targetPeer, session);
             return;
         }
-        session.state = "PHONE_INPUT";
+        transitionLoginState(session, "WAITING_FOR_PHONE", "missing_code_session");
         await persistLoginSession(session);
         const inputView = buildConnectEntryScreen(
             session.nonce,
             "Verification session expired. Please send your phone number again."
         );
-        await updateAuthPrompt(botClient, targetPeer, session, inputView.text, inputView.buttons);
+        await renderPromptScreen({
+            botClient,
+            targetPeer,
+            session,
+            text: inputView.text,
+            buttons: inputView.buttons
+        });
         return;
     }
 
     session.isProcessing = true;
+    transitionLoginState(session, "VERIFYING_CODE", "submitting_otp");
     try {
         await verifyTelegramOtp(
             session.clientInstance,
@@ -531,18 +806,22 @@ async function submitVerificationCode(
             session.phoneCodeHash,
             normalizedOtp
         );
+        if (!isLoginSessionActive(session)) return;
         session.isProcessing = false;
         session.keypadBuffer = "";
         await finalizeAuthorizedAccount(session, botClient, session.userId, targetPeer);
     } catch (signInErr: unknown) {
         session.isProcessing = false;
+        if (!isLoginSessionActive(session)) return;
+
         const mapped = mapTelegramAuthError(signInErr);
 
         if (mapped.category === "SESSION_PASSWORD_NEEDED") {
-            session.state = "AWAITING_2FA";
+            transitionLoginState(session, "WAITING_FOR_2FA", "requires_2fa");
             session.keypadBuffer = "";
             await persistLoginSession(session);
             const hint = await fetchTwoFaHint(session.clientInstance);
+            if (!isLoginSessionActive(session)) return;
             const lines = [
                 "🔐 Two-Step Verification",
                 "",
@@ -553,11 +832,18 @@ async function submitVerificationCode(
             if (hint && hint !== "None") {
                 lines.push("", `• **Password Hint:** \`${hint}\``);
             }
-            await updateAuthPrompt(botClient, targetPeer, session, lines.join("\n"), cancelButtons);
+            await renderPromptScreen({
+                botClient,
+                targetPeer,
+                session,
+                text: lines.join("\n"),
+                buttons: cancelButtons
+            });
             return;
         }
 
         if (mapped.category === "PHONE_CODE_INVALID") {
+            transitionLoginState(session, "WAITING_FOR_CODE", "invalid_otp_retry");
             session.keypadBuffer = "";
             session.invalidCodeAttempts = (session.invalidCodeAttempts || 0) + 1;
             if (session.invalidCodeAttempts >= MAX_INVALID_OTP_ATTEMPTS) {
@@ -567,13 +853,14 @@ async function submitVerificationCode(
                     300
                 );
                 await terminateLoginSession(session.userId, "RATE_LIMITED");
-                await updateAuthPrompt(
+                resolvedPeers.delete(session.userId);
+                await renderPromptScreen({
                     botClient,
                     targetPeer,
                     session,
-                    buildRateLimitCooldownMessage(cooldownSec),
-                    [[Button.inline("Back to Main Menu", Buffer.from("menu_home"))]]
-                );
+                    text: buildRateLimitCooldownMessage(cooldownSec),
+                    buttons: [[Button.inline("Back to Main Menu", Buffer.from("menu_home"))]]
+                });
                 return;
             }
 
@@ -586,7 +873,13 @@ async function submitVerificationCode(
                 resendAvailableAt: session.resendAvailableAt,
                 statusBanner: "Invalid verification code. Please check and enter it again."
             });
-            await updateAuthPrompt(botClient, targetPeer, session, screen.text, screen.buttons);
+            await renderPromptScreen({
+                botClient,
+                targetPeer,
+                session,
+                text: screen.text,
+                buttons: screen.buttons
+            });
             return;
         }
 
@@ -604,24 +897,26 @@ async function submitVerificationCode(
                 mapped.waitSeconds
             );
             await terminateLoginSession(session.userId, "RATE_LIMITED");
-            await updateAuthPrompt(
+            resolvedPeers.delete(session.userId);
+            await renderPromptScreen({
                 botClient,
                 targetPeer,
                 session,
-                buildRateLimitCooldownMessage(cooldownSec),
-                [[Button.inline("Back to Main Menu", Buffer.from("menu_home"))]]
-            );
+                text: buildRateLimitCooldownMessage(cooldownSec),
+                buttons: [[Button.inline("Back to Main Menu", Buffer.from("menu_home"))]]
+            });
             return;
         }
 
         await terminateLoginSession(session.userId, "AUTHENTICATION_FAILED");
-        await updateAuthPrompt(
+        resolvedPeers.delete(session.userId);
+        await renderPromptScreen({
             botClient,
             targetPeer,
             session,
-            `❌ **Authentication Failed:** ${mapped.readableReason}`,
-            [[Button.inline("Back to Main Menu", Buffer.from("menu_home"))]]
-        );
+            text: `❌ **Authentication Failed:** ${mapped.readableReason}`,
+            buttons: [[Button.inline("Back to Main Menu", Buffer.from("menu_home"))]]
+        });
     }
 }
 
@@ -636,14 +931,16 @@ export async function handleLoginInput(ctx: BotMessageContext): Promise<boolean>
         return false;
     }
 
-    // Enforce chat and user binding
     const rawChat: any = (ctx as any).chatId ?? ctx.replyTarget ?? ctx.senderId;
-    const incomingChatId = rawChat && typeof rawChat === "object" && rawChat.userId !== undefined
-        ? String(rawChat.userId)
-        : String(rawChat || "");
+    const incomingChatId =
+        rawChat && typeof rawChat === "object" && rawChat.userId !== undefined
+            ? String(rawChat.userId)
+            : String(rawChat || "");
     if (session.chatId && incomingChatId && incomingChatId !== String(session.chatId)) {
         return false;
     }
+
+    resolvedPeers.set(userId, ctx.replyTarget);
 
     const rawInput = ctx.rawText;
     const targetPeer = ctx.replyTarget;
@@ -656,6 +953,7 @@ export async function handleLoginInput(ctx: BotMessageContext): Promise<boolean>
         if (rawInput.toLowerCase() === "/cancel" || rawInput.toLowerCase().startsWith("/cancel@")) {
             await deleteSensitiveMessage(ctx.message, ctx.bot);
             await terminateLoginSession(userId, "CANCELLED");
+            resolvedPeers.delete(userId);
             const { text, buttons } = buildMainDashboard({
                 userId,
                 firstName: ctx.senderFirstName,
@@ -663,7 +961,12 @@ export async function handleLoginInput(ctx: BotMessageContext): Promise<boolean>
             });
             await ctx.bot
                 .sendMessage(targetPeer, { message: `❌ **Connection cancelled.**\n\n${text}`, buttons })
-                .catch(() => {});
+                .catch((err: unknown) => {
+                    logger.warn("login_flow", "slash_cancel_send_failed", {
+                        userId,
+                        message: err instanceof Error ? err.message : String(err)
+                    });
+                });
             return true;
         }
         return false;
@@ -674,24 +977,30 @@ export async function handleLoginInput(ctx: BotMessageContext): Promise<boolean>
         return true;
     }
 
-    // State: COUNTRY_SELECTION -> allow country search filter via text
+    // State: COUNTRY_SELECTION -> allow typing country name, ISO code, or calling code to filter
     if (session.state === "COUNTRY_SELECTION") {
         await deleteSensitiveMessage(ctx.message, ctx.bot);
         session.countrySearchQuery = rawInput.trim();
         session.countryPage = 0;
         await persistLoginSession(session);
         const selector = buildCountrySelectorScreen(session, 0, session.countrySearchQuery);
-        await updateAuthPrompt(ctx.bot, targetPeer, session, selector.text, selector.buttons);
+        await renderPromptScreen({
+            botClient: ctx.bot,
+            targetPeer,
+            session,
+            text: selector.text,
+            buttons: selector.buttons
+        });
         return true;
     }
 
-    // State: PHONE_INPUT -> validate phone number and open 5x2 Country Selector
-    if (session.state === "PHONE_INPUT") {
+    // State: WAITING_FOR_PHONE -> validate phone number and open 5x2 Country Selector
+    if (session.state === "WAITING_FOR_PHONE") {
         await deleteSensitiveMessage(ctx.message, ctx.bot);
         const parsed = normalizeInternationalPhone(rawInput);
 
         if (parsed.status === "NEEDS_COUNTRY" && parsed.rawDigits) {
-            session.state = "COUNTRY_SELECTION";
+            transitionLoginState(session, "COUNTRY_SELECTION", "phone_needs_country");
             session.pendingDigits = parsed.nationalDigits || parsed.rawDigits;
             session.hadInternationalPrefix = false;
             session.detectedCountryIso = undefined;
@@ -703,23 +1012,34 @@ export async function handleLoginInput(ctx: BotMessageContext): Promise<boolean>
             await persistLoginSession(session);
 
             const selector = buildCountrySelectorScreen(session, 0, "");
-            await updateAuthPrompt(ctx.bot, targetPeer, session, selector.text, selector.buttons);
+            await renderPromptScreen({
+                botClient: ctx.bot,
+                targetPeer,
+                session,
+                text: selector.text,
+                buttons: selector.buttons
+            });
             return true;
         }
 
         if (parsed.status !== "VALID" || !parsed.e164) {
-            session.state = "PHONE_INPUT";
+            transitionLoginState(session, "WAITING_FOR_PHONE", "phone_invalid");
             await persistLoginSession(session);
             const errorView = buildConnectEntryScreen(
                 session.nonce,
                 parsed.error || "Invalid phone number. Please send a valid phone number."
             );
-            await updateAuthPrompt(ctx.bot, targetPeer, session, errorView.text, errorView.buttons);
+            await renderPromptScreen({
+                botClient: ctx.bot,
+                targetPeer,
+                session,
+                text: errorView.text,
+                buttons: errorView.buttons
+            });
             return true;
         }
 
-        // Valid international phone number (+ or 00) -> auto-detect country and display 5x2 selector
-        session.state = "COUNTRY_SELECTION";
+        transitionLoginState(session, "COUNTRY_SELECTION", "phone_country_detected");
         session.e164Phone = parsed.e164;
         session.maskedPhone = parsed.masked || maskPhoneNumber(parsed.e164);
         session.pendingDigits = parsed.nationalDigits || parsed.rawDigits;
@@ -732,33 +1052,42 @@ export async function handleLoginInput(ctx: BotMessageContext): Promise<boolean>
         await persistLoginSession(session);
 
         const selector = buildCountrySelectorScreen(session, initialPage, "");
-        await updateAuthPrompt(ctx.bot, targetPeer, session, selector.text, selector.buttons);
+        await renderPromptScreen({
+            botClient: ctx.bot,
+            targetPeer,
+            session,
+            text: selector.text,
+            buttons: selector.buttons
+        });
         return true;
     }
 
-    // State: AWAITING_CODE -> manual text OTP entry
-    if (session.state === "AWAITING_CODE") {
+    // State: WAITING_FOR_CODE -> manual text OTP entry
+    if (session.state === "WAITING_FOR_CODE") {
         await deleteSensitiveMessage(ctx.message, ctx.bot);
         await submitVerificationCode(ctx.bot, targetPeer, session, rawInput);
         return true;
     }
 
-    // State: AWAITING_2FA -> private two-step password entry
-    if (session.state === "AWAITING_2FA") {
+    // State: WAITING_FOR_2FA -> private two-step password entry
+    if (session.state === "WAITING_FOR_2FA") {
         const deleted = await deleteSensitiveMessage(ctx.message, ctx.bot);
         if (!session.clientInstance) {
             await terminateLoginSession(userId, "AUTHENTICATION_FAILED");
+            resolvedPeers.delete(userId);
             return false;
         }
 
         session.isProcessing = true;
-        const passwordBuffer = rawInput;
+        const passwordInput = rawInput;
         try {
-            await verifyTelegramTwoFa(session.clientInstance, passwordBuffer);
+            await verifyTelegramTwoFa(session.clientInstance, passwordInput);
+            if (!isLoginSessionActive(session)) return true;
             session.isProcessing = false;
             await finalizeAuthorizedAccount(session, ctx.bot, userId, targetPeer);
         } catch (pwdErr: unknown) {
             session.isProcessing = false;
+            if (!isLoginSessionActive(session)) return true;
             const mapped = mapTelegramAuthError(pwdErr);
 
             if (mapped.category === "PASSWORD_HASH_INVALID") {
@@ -771,7 +1100,13 @@ export async function handleLoginInput(ctx: BotMessageContext): Promise<boolean>
                 if (deleted) {
                     lines.push("", "_Your password message was deleted._");
                 }
-                await updateAuthPrompt(ctx.bot, targetPeer, session, lines.join("\n"), cancelButtons);
+                await renderPromptScreen({
+                    botClient: ctx.bot,
+                    targetPeer,
+                    session,
+                    text: lines.join("\n"),
+                    buttons: cancelButtons
+                });
                 return true;
             }
 
@@ -782,24 +1117,26 @@ export async function handleLoginInput(ctx: BotMessageContext): Promise<boolean>
                     mapped.waitSeconds
                 );
                 await terminateLoginSession(userId, "RATE_LIMITED");
-                await updateAuthPrompt(
-                    ctx.bot,
+                resolvedPeers.delete(userId);
+                await renderPromptScreen({
+                    botClient: ctx.bot,
                     targetPeer,
                     session,
-                    buildRateLimitCooldownMessage(cooldownSec),
-                    [[Button.inline("Back to Main Menu", Buffer.from("menu_home"))]]
-                );
+                    text: buildRateLimitCooldownMessage(cooldownSec),
+                    buttons: [[Button.inline("Back to Main Menu", Buffer.from("menu_home"))]]
+                });
                 return true;
             }
 
             await terminateLoginSession(userId, "AUTHENTICATION_FAILED");
-            await updateAuthPrompt(
-                ctx.bot,
+            resolvedPeers.delete(userId);
+            await renderPromptScreen({
+                botClient: ctx.bot,
                 targetPeer,
                 session,
-                `❌ **Two-Step Verification Failed:** ${mapped.readableReason}`,
-                [[Button.inline("Back to Main Menu", Buffer.from("menu_home"))]]
-            );
+                text: `❌ **Two-Step Verification Failed:** ${mapped.readableReason}`,
+                buttons: [[Button.inline("Back to Main Menu", Buffer.from("menu_home"))]]
+            });
         }
         return true;
     }
@@ -812,24 +1149,28 @@ export function registerLoginFlowHandlers(): void {
     BotEvents.registerInterceptor(handleLoginInput);
 
     ButtonRouter.registerExact("menu_connect", async (ctx) => {
+        await ackCallbackSafely(ctx.event);
         const peerClass = String(ctx.event?.peerId?.className || ctx.event?.query?.peer?.className || "");
         const isNonPrivate =
             Boolean(ctx.event?.isGroup || ctx.event?.isChannel) ||
             peerClass === "PeerChannel" ||
             peerClass === "PeerChat";
         if (isNonPrivate) {
-            if (typeof ctx.event?.answer === "function") {
-                await ctx.event
-                    .answer({ message: "Account connection is only available in private DM.", alert: true })
-                    .catch(() => {});
-            }
+            await ackCallbackSafely(ctx.event, "Account connection is only available in private DM.", true);
             return;
         }
 
-        // Part 9: Check if user already has an active connected account before starting a new connection
+        const peer = await resolveCallbackPeer(ctx);
+
         if (UserAccounts.isUserConnected(ctx.userId)) {
             const already = buildAlreadyConnectedScreen(ctx.userId, ctx.firstName);
-            await editMenuMessage(ctx.event, ctx.bot, already.text, already.buttons);
+            await renderPromptScreen({
+                botClient: ctx.bot,
+                targetPeer: peer,
+                event: ctx.event,
+                text: already.text,
+                buttons: already.buttons
+            });
             return;
         }
 
@@ -838,52 +1179,74 @@ export function registerLoginFlowHandlers(): void {
         const chatId = String(ctx.event?.chatId || ctx.userId);
         const session = createFreshLoginSession(
             ctx.userId,
-            "PHONE_INPUT",
+            "WAITING_FOR_PHONE",
             typeof rawMsgId === "number" ? rawMsgId : undefined,
             chatId
         );
         await persistLoginSession(session);
 
         const view = buildConnectEntryScreen(session.nonce);
-        await editMenuMessage(ctx.event, ctx.bot, view.text, view.buttons);
+        await renderPromptScreen({
+            botClient: ctx.bot,
+            targetPeer: peer,
+            session,
+            event: ctx.event,
+            text: view.text,
+            buttons: view.buttons
+        });
     });
 
     ButtonRouter.registerPrefix("auth_countries:", async (ctx) => {
+        await ackCallbackSafely(ctx.event);
         const parts = ctx.data.split(":");
         const nonce = parts[1] || "";
         const page = Math.max(0, Number(parts[2] || "0") || 0);
 
         const session = await loadLoginSession(ctx.userId);
         if (!session || session.nonce !== nonce || session.state !== "COUNTRY_SELECTION") {
-            if (typeof ctx.event?.answer === "function") {
-                await ctx.event.answer({ message: "This prompt has expired.", alert: true }).catch(() => {});
-            }
+            await restartExpiredConnectFlow(ctx);
             return;
         }
 
+        const peer = await resolveCallbackPeer(ctx);
         session.countryPage = page;
         await persistLoginSession(session);
 
         const selector = buildCountrySelectorScreen(session, page, session.countrySearchQuery || "");
-        await editMenuMessage(ctx.event, ctx.bot, selector.text, selector.buttons);
+        await renderPromptScreen({
+            botClient: ctx.bot,
+            targetPeer: peer,
+            session,
+            event: ctx.event,
+            text: selector.text,
+            buttons: selector.buttons
+        });
     });
 
     ButtonRouter.registerPrefix("auth_country_cancel:", async (ctx) => {
+        await ackCallbackSafely(ctx.event);
+        const peer = await resolveCallbackPeer(ctx);
         const nonce = ctx.data.split(":")[1] || "";
         const session = await loadLoginSession(ctx.userId);
         if (!session || session.nonce !== nonce) {
             await terminateLoginSession(ctx.userId, "CANCELLED");
+            resolvedPeers.delete(ctx.userId);
             const { text, buttons } = buildMainDashboard({
                 userId: ctx.userId,
                 firstName: ctx.firstName,
                 username: ctx.username
             });
-            await editMenuMessage(ctx.event, ctx.bot, text, buttons);
+            await renderPromptScreen({
+                botClient: ctx.bot,
+                targetPeer: peer,
+                event: ctx.event,
+                text,
+                buttons
+            });
             return;
         }
 
-        // Part 3: Cancel on country selection returns to the main Connect screen
-        session.state = "PHONE_INPUT";
+        transitionLoginState(session, "WAITING_FOR_PHONE", "country_selection_cancelled");
         session.e164Phone = undefined;
         session.maskedPhone = undefined;
         session.pendingDigits = undefined;
@@ -895,27 +1258,59 @@ export function registerLoginFlowHandlers(): void {
         await persistLoginSession(session);
 
         const view = buildConnectEntryScreen(session.nonce);
-        await editMenuMessage(ctx.event, ctx.bot, view.text, view.buttons);
+        await renderPromptScreen({
+            botClient: ctx.bot,
+            targetPeer: peer,
+            session,
+            event: ctx.event,
+            text: view.text,
+            buttons: view.buttons
+        });
     });
 
     ButtonRouter.registerPrefix("auth_pick_country:", async (ctx) => {
+        await ackCallbackSafely(ctx.event);
         const parts = ctx.data.split(":");
         const nonce = parts[1] || "";
         const isoRaw = (parts[2] || "").toUpperCase();
 
         const session = await loadLoginSession(ctx.userId);
-        if (!session || session.nonce !== nonce || !isSupportedCountry(isoRaw)) {
-            if (typeof ctx.event?.answer === "function") {
-                await ctx.event.answer({ message: "This country selection has expired.", alert: true }).catch(() => {});
-            }
+        if (!session || session.nonce !== nonce) {
+            logger.warn("login_flow", "pick_country_expired_or_invalid_session", {
+                userId: ctx.userId,
+                hasSession: Boolean(session)
+            });
+            await restartExpiredConnectFlow(ctx);
+            return;
+        }
+
+        if (session.isProcessing || session.state === "SENDING_CODE") {
+            logger.info("login_flow", "pick_country_ignored_while_processing", {
+                userId: ctx.userId,
+                attemptId: session.attemptId
+            });
+            return;
+        }
+
+        const peer = await resolveCallbackPeer(ctx);
+
+        if (!isSupportedCountry(isoRaw)) {
+            const selector = buildCountrySelectorScreen(session, session.countryPage || 0, "");
+            await renderPromptScreen({
+                botClient: ctx.bot,
+                targetPeer: peer,
+                session,
+                event: ctx.event,
+                text: `${selector.text}\n\n⚠️ Unsupported country selection. Please select a valid country.`,
+                buttons: selector.buttons
+            });
             return;
         }
 
         const pickedIso = isoRaw as CountryCode;
         const pickedCallingCode = getCountryCallingCode(pickedIso);
-        const targetPeer = ctx.event?.peerId || ctx.userId;
 
-        // Case 1: User originally provided an international prefix (+ or 00) AND selected a different calling code
+        // Case 1: User submitted an international number (+ or 00)
         if (session.hadInternationalPrefix && session.e164Phone) {
             const origParsed = normalizeInternationalPhone(session.e164Phone);
             const origCc = origParsed.countryCode;
@@ -931,23 +1326,47 @@ export function registerLoginFlowHandlers(): void {
                     selectedIso: pickedIso,
                     alternateE164: altParsed?.status === "VALID" ? altParsed.e164 : undefined
                 });
-                await editMenuMessage(ctx.event, ctx.bot, conflictCard.text, conflictCard.buttons);
+                await renderPromptScreen({
+                    botClient: ctx.bot,
+                    targetPeer: peer,
+                    session,
+                    event: ctx.event,
+                    text: conflictCard.text,
+                    buttons: conflictCard.buttons
+                });
                 return;
             }
 
-            // Same calling code (e.g., +1 US vs CA or confirming detected country)
             session.countryIso = pickedIso;
             session.maskedPhone = maskPhoneNumber(session.e164Phone);
             await persistLoginSession(session);
-            await dispatchCodeRequestForValidatedPhone(ctx.bot, targetPeer, session);
+            await dispatchCodeRequestForValidatedPhone(ctx.bot, peer, session, ctx.event);
             return;
         }
 
-        // Case 2: National number without country code -> apply selected country's calling code
+        // Case 2: User submitted national digits without a country code
         const rawNational = session.pendingDigits || "";
+        if (!rawNational) {
+            transitionLoginState(session, "WAITING_FOR_PHONE", "missing_pending_digits");
+            await persistLoginSession(session);
+            const errorView = buildConnectEntryScreen(
+                session.nonce,
+                "Please enter your phone number first."
+            );
+            await renderPromptScreen({
+                botClient: ctx.bot,
+                targetPeer: peer,
+                session,
+                event: ctx.event,
+                text: errorView.text,
+                buttons: errorView.buttons
+            });
+            return;
+        }
+
         const normalized = normalizeInternationalPhone(rawNational, pickedIso);
         if (normalized.status !== "VALID" || !normalized.e164) {
-            session.state = "PHONE_INPUT";
+            transitionLoginState(session, "WAITING_FOR_PHONE", "country_phone_validation_failed");
             session.e164Phone = undefined;
             session.maskedPhone = undefined;
             session.pendingDigits = undefined;
@@ -955,9 +1374,16 @@ export function registerLoginFlowHandlers(): void {
 
             const errorView = buildConnectEntryScreen(
                 session.nonce,
-                normalized.error || "Invalid phone number for the selected country."
+                normalized.error || "Invalid phone number for the selected country. Please check and send again."
             );
-            await editMenuMessage(ctx.event, ctx.bot, errorView.text, errorView.buttons);
+            await renderPromptScreen({
+                botClient: ctx.bot,
+                targetPeer: peer,
+                session,
+                event: ctx.event,
+                text: errorView.text,
+                buttons: errorView.buttons
+            });
             return;
         }
 
@@ -966,44 +1392,63 @@ export function registerLoginFlowHandlers(): void {
         session.maskedPhone = normalized.masked || maskPhoneNumber(normalized.e164);
         await persistLoginSession(session);
 
-        await dispatchCodeRequestForValidatedPhone(ctx.bot, targetPeer, session);
+        await dispatchCodeRequestForValidatedPhone(ctx.bot, peer, session, ctx.event);
     });
 
-    ButtonRouter.registerPrefix("auth_conflict_keep:", async (ctx) => {
+    ButtonRouter.registerPrefix("auth_retry_send:", async (ctx) => {
+        await ackCallbackSafely(ctx.event);
         const nonce = ctx.data.split(":")[1] || "";
         const session = await loadLoginSession(ctx.userId);
         if (!session || session.nonce !== nonce || !session.e164Phone) {
-            if (typeof ctx.event?.answer === "function") {
-                await ctx.event.answer({ message: "This prompt has expired.", alert: true }).catch(() => {});
-            }
+            await restartExpiredConnectFlow(ctx);
+            return;
+        }
+        const peer = await resolveCallbackPeer(ctx);
+        await dispatchCodeRequestForValidatedPhone(ctx.bot, peer, session, ctx.event);
+    });
+
+    ButtonRouter.registerPrefix("auth_conflict_keep:", async (ctx) => {
+        await ackCallbackSafely(ctx.event);
+        const nonce = ctx.data.split(":")[1] || "";
+        const session = await loadLoginSession(ctx.userId);
+        if (!session || session.nonce !== nonce || !session.e164Phone) {
+            await restartExpiredConnectFlow(ctx);
             return;
         }
 
+        const peer = await resolveCallbackPeer(ctx);
         session.countryIso = session.detectedCountryIso;
         session.maskedPhone = maskPhoneNumber(session.e164Phone);
         await persistLoginSession(session);
-        await dispatchCodeRequestForValidatedPhone(ctx.bot, ctx.event?.peerId || ctx.userId, session);
+        await dispatchCodeRequestForValidatedPhone(ctx.bot, peer, session, ctx.event);
     });
 
     ButtonRouter.registerPrefix("auth_conflict_use_sel:", async (ctx) => {
+        await ackCallbackSafely(ctx.event);
         const parts = ctx.data.split(":");
         const nonce = parts[1] || "";
         const isoRaw = (parts[2] || "").toUpperCase();
         const session = await loadLoginSession(ctx.userId);
         if (!session || session.nonce !== nonce || !isSupportedCountry(isoRaw) || !session.pendingDigits) {
-            if (typeof ctx.event?.answer === "function") {
-                await ctx.event.answer({ message: "This prompt has expired.", alert: true }).catch(() => {});
-            }
+            await restartExpiredConnectFlow(ctx);
             return;
         }
 
+        const peer = await resolveCallbackPeer(ctx);
         const selIso = isoRaw as CountryCode;
         const alt = normalizeInternationalPhone(session.pendingDigits, selIso);
         if (alt.status !== "VALID" || !alt.e164) {
-            session.state = "PHONE_INPUT";
+            transitionLoginState(session, "WAITING_FOR_PHONE", "conflict_selected_invalid");
             await persistLoginSession(session);
             const errorView = buildConnectEntryScreen(session.nonce, alt.error);
-            await editMenuMessage(ctx.event, ctx.bot, errorView.text, errorView.buttons);
+            await renderPromptScreen({
+                botClient: ctx.bot,
+                targetPeer: peer,
+                session,
+                event: ctx.event,
+                text: errorView.text,
+                buttons: errorView.buttons
+            });
             return;
         }
 
@@ -1011,33 +1456,28 @@ export function registerLoginFlowHandlers(): void {
         session.e164Phone = alt.e164;
         session.maskedPhone = alt.masked || maskPhoneNumber(alt.e164);
         await persistLoginSession(session);
-        await dispatchCodeRequestForValidatedPhone(ctx.bot, ctx.event?.peerId || ctx.userId, session);
+        await dispatchCodeRequestForValidatedPhone(ctx.bot, peer, session, ctx.event);
     });
 
     ButtonRouter.registerPrefix("auth_kp:", async (ctx) => {
+        await ackCallbackSafely(ctx.event);
         const parts = ctx.data.split(":");
         const nonce = parts[1] || "";
         const action = parts[2] || "";
 
         const session = await loadLoginSession(ctx.userId);
-        if (!session || session.nonce !== nonce || session.state !== "AWAITING_CODE" || !session.delivery) {
-            if (typeof ctx.event?.answer === "function") {
-                await ctx.event.answer({ message: "No active code entry session.", alert: true }).catch(() => {});
-            }
+        if (!session || session.nonce !== nonce || session.state !== "WAITING_FOR_CODE" || !session.delivery) {
+            await restartExpiredConnectFlow(ctx);
             return;
         }
 
+        const peer = await resolveCallbackPeer(ctx);
         const result = applyKeypadAction(session.keypadBuffer, action, session.delivery.codeLength);
         session.keypadBuffer = result.buffer;
         await persistLoginSession(session);
 
         if (result.submitted) {
-            await submitVerificationCode(
-                ctx.bot,
-                ctx.event?.peerId || ctx.userId,
-                session,
-                session.keypadBuffer
-            );
+            await submitVerificationCode(ctx.bot, peer, session, session.keypadBuffer);
             return;
         }
 
@@ -1048,22 +1488,22 @@ export function registerLoginFlowHandlers(): void {
             nonce: session.nonce,
             resendAvailableAt: session.resendAvailableAt
         });
-        await updateAuthPrompt(
-            ctx.bot,
-            ctx.event?.peerId || ctx.userId,
+        await renderPromptScreen({
+            botClient: ctx.bot,
+            targetPeer: peer,
             session,
-            screen.text,
-            screen.buttons
-        );
+            event: ctx.event,
+            text: screen.text,
+            buttons: screen.buttons
+        });
     });
 
     ButtonRouter.registerPrefix("auth_resend:", async (ctx) => {
+        await ackCallbackSafely(ctx.event);
         const nonce = ctx.data.split(":")[1] || "";
         const session = await loadLoginSession(ctx.userId);
-        if (!session || session.nonce !== nonce || session.state !== "AWAITING_CODE" || !session.clientInstance) {
-            if (typeof ctx.event?.answer === "function") {
-                await ctx.event.answer({ message: "No active code request.", alert: true }).catch(() => {});
-            }
+        if (!session || session.nonce !== nonce || session.state !== "WAITING_FOR_CODE" || !session.clientInstance) {
+            await restartExpiredConnectFlow(ctx);
             return;
         }
 
@@ -1073,22 +1513,33 @@ export function registerLoginFlowHandlers(): void {
             return;
         }
 
+        const peer = await resolveCallbackPeer(ctx);
         try {
             const outcome = await attemptResendVerificationCode(session, session.clientInstance);
+            if (!isLoginSessionActive(session)) return;
+
             if (outcome.status === "WAIT_TIMEOUT" || outcome.status === "NOT_PERMITTED") {
-                if (typeof ctx.event?.answer === "function") {
-                    await ctx.event.answer({ message: outcome.message, alert: true }).catch(() => {});
-                }
+                const screen = buildOtpVerificationScreen({
+                    maskedPhone: session.maskedPhone || "••••",
+                    delivery: session.delivery!,
+                    keypadBuffer: session.keypadBuffer,
+                    nonce: session.nonce,
+                    resendAvailableAt: session.resendAvailableAt,
+                    statusBanner: outcome.message
+                });
+                await renderPromptScreen({
+                    botClient: ctx.bot,
+                    targetPeer: peer,
+                    session,
+                    event: ctx.event,
+                    text: screen.text,
+                    buttons: screen.buttons
+                });
                 return;
             }
 
             if (outcome.status === "ALREADY_AUTHORIZED") {
-                await finalizeAuthorizedAccount(
-                    session,
-                    ctx.bot,
-                    ctx.userId,
-                    ctx.event?.peerId || ctx.userId
-                );
+                await finalizeAuthorizedAccount(session, ctx.bot, ctx.userId, peer);
                 return;
             }
 
@@ -1113,25 +1564,41 @@ export function registerLoginFlowHandlers(): void {
                 resendAvailableAt: session.resendAvailableAt,
                 resent: true
             });
-            await updateAuthPrompt(
-                ctx.bot,
-                ctx.event?.peerId || ctx.userId,
+            await renderPromptScreen({
+                botClient: ctx.bot,
+                targetPeer: peer,
                 session,
-                screen.text,
-                screen.buttons
-            );
+                event: ctx.event,
+                text: screen.text,
+                buttons: screen.buttons
+            });
         } catch (err: unknown) {
             const mapped = mapTelegramAuthError(err);
-            if (typeof ctx.event?.answer === "function") {
-                await ctx.event
-                    .answer({
-                        message:
-                            mapped.isFlood && mapped.waitSeconds
-                                ? `⏳ Wait ${formatRemainingTime(mapped.waitSeconds)}`
-                                : `Resend failed: ${mapped.readableReason}`,
-                        alert: true
-                    })
-                    .catch(() => {});
+            logger.warn("login_flow", "resend_code_failed", {
+                userId: ctx.userId,
+                attemptId: session.attemptId,
+                category: mapped.category
+            });
+            if (session.delivery) {
+                const screen = buildOtpVerificationScreen({
+                    maskedPhone: session.maskedPhone || "••••",
+                    delivery: session.delivery,
+                    keypadBuffer: session.keypadBuffer,
+                    nonce: session.nonce,
+                    resendAvailableAt: session.resendAvailableAt,
+                    statusBanner:
+                        mapped.isFlood && mapped.waitSeconds
+                            ? `⏳ Please wait ${formatRemainingTime(mapped.waitSeconds)} before resending.`
+                            : `Resend failed: ${mapped.readableReason}`
+                });
+                await renderPromptScreen({
+                    botClient: ctx.bot,
+                    targetPeer: peer,
+                    session,
+                    event: ctx.event,
+                    text: screen.text,
+                    buttons: screen.buttons
+                });
             }
         } finally {
             await releaseLoginMutex(lockKey);
@@ -1139,22 +1606,23 @@ export function registerLoginFlowHandlers(): void {
     });
 
     ButtonRouter.registerPrefix("auth_qr:", async (ctx) => {
+        await ackCallbackSafely(ctx.event);
         const nonce = ctx.data.split(":")[1] || "";
         const session = await loadLoginSession(ctx.userId);
         if (!session || session.nonce !== nonce) {
-            if (typeof ctx.event?.answer === "function") {
-                await ctx.event.answer({ message: "This prompt has expired.", alert: true }).catch(() => {});
-            }
+            await restartExpiredConnectFlow(ctx);
             return;
         }
 
-        const peer = ctx.event?.peerId || ctx.userId;
-        await editMenuMessage(
-            ctx.event,
-            ctx.bot,
-            "⏳ Generating official Telegram QR login code...",
-            [[Button.inline("Cancel", Buffer.from(`auth_qr_cancel:${session.nonce}`))]]
-        );
+        const peer = await resolveCallbackPeer(ctx);
+        await renderPromptScreen({
+            botClient: ctx.bot,
+            targetPeer: peer,
+            session,
+            event: ctx.event,
+            text: "⏳ Generating official Telegram QR login code...",
+            buttons: [[Button.inline("Cancel", Buffer.from(`auth_qr_cancel:${session.nonce}`))]]
+        });
 
         await startQrLoginSession(session, ctx.bot, peer, {
             onAuthorized: async (s) => {
@@ -1173,14 +1641,19 @@ export function registerLoginFlowHandlers(): void {
                 if (hint && hint !== "None") {
                     lines.push("", `• **Password Hint:** \`${hint}\``);
                 }
-                await ctx.bot.sendMessage(peer, {
-                    message: lines.join("\n"),
+                await renderPromptScreen({
+                    botClient: ctx.bot,
+                    targetPeer: peer,
+                    session: s,
+                    text: lines.join("\n"),
                     buttons: [[Button.inline("Cancel", Buffer.from("auth_cancel"))]]
                 });
             },
             onFailed: async (_s, reason) => {
-                await ctx.bot.sendMessage(peer, {
-                    message: `❌ **QR Login Failed:** ${reason}`,
+                await renderPromptScreen({
+                    botClient: ctx.bot,
+                    targetPeer: peer,
+                    text: `❌ **QR Login Failed:** ${reason}`,
                     buttons: [[Button.inline("Back to Main Menu", Buffer.from("menu_home"))]]
                 });
             }
@@ -1188,7 +1661,8 @@ export function registerLoginFlowHandlers(): void {
     });
 
     ButtonRouter.registerPrefix("auth_qr_cancel:", async (ctx) => {
-        const peer = ctx.event?.peerId || ctx.userId;
+        await ackCallbackSafely(ctx.event);
+        const peer = await resolveCallbackPeer(ctx);
         const existing = await loadLoginSession(ctx.userId);
         const qrMsgId = existing?.qrMessageId;
         const promptMsgId = existing?.promptMessageId;
@@ -1196,28 +1670,48 @@ export function registerLoginFlowHandlers(): void {
         await terminateLoginSession(ctx.userId, "CANCELLED");
 
         if (qrMsgId && typeof ctx.bot?.deleteMessages === "function") {
-            await ctx.bot.deleteMessages(peer, [qrMsgId], { revoke: true }).catch(() => {});
+            await ctx.bot.deleteMessages(peer, [qrMsgId], { revoke: true }).catch((err: unknown) => {
+                logger.debug("login_flow", "qr_cancel_delete_skipped", {
+                    userId: ctx.userId,
+                    message: err instanceof Error ? err.message : String(err)
+                });
+            });
         }
 
         const fresh = createFreshLoginSession(
             ctx.userId,
-            "PHONE_INPUT",
+            "WAITING_FOR_PHONE",
             typeof promptMsgId === "number" ? promptMsgId : undefined,
             String(ctx.event?.chatId || ctx.userId)
         );
         await persistLoginSession(fresh);
 
         const view = buildConnectEntryScreen(fresh.nonce);
-        await updateAuthPrompt(ctx.bot, peer, fresh, view.text, view.buttons);
+        await renderPromptScreen({
+            botClient: ctx.bot,
+            targetPeer: peer,
+            session: fresh,
+            text: view.text,
+            buttons: view.buttons
+        });
     });
 
     ButtonRouter.registerExact("auth_cancel", async (ctx) => {
+        await ackCallbackSafely(ctx.event);
+        const peer = await resolveCallbackPeer(ctx);
         await terminateLoginSession(ctx.userId, "CANCELLED");
+        resolvedPeers.delete(ctx.userId);
         const { text, buttons } = buildMainDashboard({
             userId: ctx.userId,
             firstName: ctx.firstName,
             username: ctx.username
         });
-        await editMenuMessage(ctx.event, ctx.bot, text, buttons);
+        await renderPromptScreen({
+            botClient: ctx.bot,
+            targetPeer: peer,
+            event: ctx.event,
+            text,
+            buttons
+        });
     });
 }
