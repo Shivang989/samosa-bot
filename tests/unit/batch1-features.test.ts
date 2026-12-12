@@ -68,6 +68,47 @@ describe("Samosa Phase 6 Batch 1 — System, Menus, Login & Support Suite", () =
         assert.ok(edits[1]?.includes(".ping"));
     });
 
+    it("verifies Main Menu 4-row layout without Report/Feedback and swapped Settings/Profile", async () => {
+        const dash = buildMainDashboard({ userId: "8888", firstName: "Tester", username: "tester" });
+        assert.equal(dash.buttons.length, 4);
+        assert.deepEqual(dash.buttons[0].map((b: any) => b.text), ["Connect 🧸"]);
+        assert.deepEqual(dash.buttons[1].map((b: any) => b.text), ["📖 Help & Guide"]);
+        assert.deepEqual(dash.buttons[2].map((b: any) => b.text), ["💎 Invite & Earn", "⚙️ Settings"]);
+        assert.deepEqual(dash.buttons[3].map((b: any) => b.text), ["👤 Profile", "🌐 More"]);
+        const flatTexts = dash.buttons.flat().map((b: any) => b.text);
+        assert.ok(!flatTexts.includes("⚠️ Report"));
+        assert.ok(!flatTexts.includes("💡 Feedback"));
+
+        const expectedSnippets: Record<string, string> = {
+            menu_connect: "Connect Your Assistant",
+            menu_help: "SAMOSA HELP CENTER",
+            menu_invite: "Samosa Referral & Invite Matrix",
+            menu_settings: "Samosa Engine Settings",
+            menu_profile: "Samosa Operator Profile",
+            menu_more: "Samosa Platform Information"
+        };
+        for (const [cbData, snippet] of Object.entries(expectedSnippets)) {
+            let screenText = "";
+            const ok = await ButtonRouter.route(
+                {
+                    data: Buffer.from(cbData),
+                    senderId: "8888",
+                    messageId: 77,
+                    isPrivate: true,
+                    peerId: { className: "PeerUser", userId: "8888" },
+                    answer: async () => {},
+                    edit: async (opts: { text?: string; message?: string }) => {
+                        screenText = String(opts.text || opts.message || "");
+                    }
+                },
+                {} as any,
+                "SamosaBot"
+            );
+            assert.equal(ok, true, `Callback ${cbData} should route cleanly`);
+            assert.ok(screenText.includes(snippet), `Callback ${cbData} should open original screen containing "${snippet}"`);
+        }
+    });
+
     it("routes inline dashboard and login callbacks cleanly", async () => {
         let editedText = "";
         const routed = await ButtonRouter.route(

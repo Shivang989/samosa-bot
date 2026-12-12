@@ -307,16 +307,7 @@ describe("Samosa Phase 6 Batch 3 — Group Moderation, Tasks & DM /start Message
                 "Hi Bob (Bob)! ID: 7007 | User: None | Status: Disconnected"
             );
             const discLabels = extractButtonLabels(disconnectedStartRec.sentMessages[0].opts.buttons);
-            assert.deepEqual(discLabels, [
-                "Connect 🧸",
-                "📖 Help & Guide",
-                "💎 Invite & Earn",
-                "👤 Profile",
-                "⚙️ Settings",
-                "🌐 More",
-                "⚠️ Report",
-                "💡 Feedback"
-            ]);
+            assert.deepEqual(discLabels, ["Connect 🧸", "📖 Help & Guide", "💎 Invite & Earn", "⚙️ Settings", "👤 Profile", "🌐 More"]);
 
             const connectedStartRec = makeBotRecorder();
             await BotEvents.handleMessageEvent(
@@ -339,7 +330,7 @@ describe("Samosa Phase 6 Batch 3 — Group Moderation, Tasks & DM /start Message
             );
             const connLabels = extractButtonLabels(connectedStartRec.sentMessages[0].opts.buttons);
             assert.equal(connLabels[0], "🟢 Manage Session");
-            assert.equal(connLabels.length, 8);
+            assert.equal(connLabels.length, 6);
 
             // Existing user-facing button callback still works
             let helpEdited = "";
@@ -476,7 +467,7 @@ describe("Samosa Phase 6 Batch 3 — Group Moderation, Tasks & DM /start Message
             startRec.bot
         );
         assert.equal(startRec.sentFiles.length, 1);
-        assert.equal(extractButtonLabels(startRec.sentFiles[0].opts.buttons).length, 8);
+        assert.equal(extractButtonLabels(startRec.sentFiles[0].opts.buttons).length, 6);
 
         // Sticker + configured text sends sticker and text (with user-facing buttons) as two separate messages
         await saveDmStartConfig({
@@ -509,7 +500,7 @@ describe("Samosa Phase 6 Batch 3 — Group Moderation, Tasks & DM /start Message
         assert.equal(comboRec.sentFiles[0].opts.caption, "");
         assert.equal(comboRec.sentMessages.length, 1);
         assert.equal(comboRec.sentMessages[0].opts.message, "Hello Bob");
-        assert.equal(extractButtonLabels(comboRec.sentMessages[0].opts.buttons).length, 8);
+        assert.equal(extractButtonLabels(comboRec.sentMessages[0].opts.buttons).length, 6);
 
         // Group and channel /start remain completely unaffected by DM configuration
         const groupStartRec = makeBotRecorder();

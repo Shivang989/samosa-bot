@@ -76,15 +76,11 @@ export function buildMainDashboard(params: DashboardParams): ScreenOutput {
         [Button.inline("📖 Help & Guide", Buffer.from("menu_help"))],
         [
             Button.inline("💎 Invite & Earn", Buffer.from("menu_invite")),
-            Button.inline("👤 Profile", Buffer.from("menu_profile"))
+            Button.inline("⚙️ Settings", Buffer.from("menu_settings"))
         ],
         [
-            Button.inline("⚙️ Settings", Buffer.from("menu_settings")),
+            Button.inline("👤 Profile", Buffer.from("menu_profile")),
             Button.inline("🌐 More", Buffer.from("menu_more"))
-        ],
-        [
-            Button.inline("⚠️ Report", Buffer.from("prompt_report")),
-            Button.inline("💡 Feedback", Buffer.from("prompt_feedback"))
         ]
     ];
 
