@@ -1,3 +1,4 @@
+import { Api } from "telegram";
 import { SpeedEngine } from "../../speed/engine";
 import { extractTelegramId, UserCommandPayload } from "../../telegram/types";
 import { UserAccounts } from "../../telegram/user/accounts";
@@ -160,16 +161,27 @@ export function registerSystemCommands(): void {
             const myId = extractTelegramId(identity.userId) || "Unknown";
             const chatId = resolveCurrentChatId(message, myId);
             const chatLabel = isPrivate ? "Chat ID" : "Group ID";
+            const chatPrefix = `📍 ${chatLabel}: `;
+            const text = [
+                `${chatPrefix}${chatId}`,
+                `I━━━━━━━━━━━━━`,
+                `👤 My ID: ${myId}`
+            ].join("\n");
+            const formattingEntities: Api.TypeMessageEntity[] =
+                chatId && chatId !== "Unknown"
+                    ? [
+                          new Api.MessageEntityCode({
+                              offset: chatPrefix.length,
+                              length: chatId.length
+                          })
+                      ]
+                    : [];
 
             await ctx.timeTelegram(async () => {
                 if (typeof message.edit === "function") {
                     await message.edit({
-                        text: [
-                            `📍 ${chatLabel}: ${chatId}`,
-                            `I━━━━━━━━━━━━━`,
-                            `👤 My ID: ${myId}`
-                        ].join("\n"),
-                        formattingEntities: [],
+                        text,
+                        formattingEntities,
                         parseMode: undefined
                     });
                 }

@@ -67,13 +67,14 @@ describe("Samosa Phase 6 Batch 1 — System, Menus, Login & Support Suite", () =
         assert.ok(!edits[0].includes("8210345021"));
         assert.ok(!edits[0].includes("Samosa Runtime"));
 
-        // 1. Standalone .id in a group
+        // 1. Standalone .id in a group (tap-to-copy code entity on Group ID)
+        let groupEditPayload: any = null;
         const groupIdMsg = {
             text: ".id",
             chatId: BigInt("-1003730228669"),
             peerId: { className: "PeerChannel", channelId: BigInt("3730228669") },
             isPrivate: false,
-            edit: async (opts: { text: string }) => { edits.push(opts.text); }
+            edit: async (opts: any) => { groupEditPayload = opts; edits.push(opts.text); }
         };
         const groupRes = await dispatchUserCommand(groupIdMsg, {} as any, identity, SpeedEngine.telemetry.nowNs());
         assert.equal(groupRes?.handled, true);
@@ -85,14 +86,19 @@ describe("Samosa Phase 6 Batch 1 — System, Menus, Login & Support Suite", () =
                 "👤 My ID: 8210345021"
             ].join("\n")
         );
+        assert.equal(groupEditPayload?.formattingEntities?.length, 1);
+        const groupCodeEnt = groupEditPayload.formattingEntities[0];
+        assert.equal(groupCodeEnt.className, "MessageEntityCode");
+        assert.equal(edits[1].slice(groupCodeEnt.offset, groupCodeEnt.offset + groupCodeEnt.length), "-1003730228669");
 
-        // 2. Standalone .id in a private chat
+        // 2. Standalone .id in a private chat (tap-to-copy code entity on Chat ID)
+        let privateEditPayload: any = null;
         const privateIdMsg = {
             text: ".id",
             chatId: BigInt("8210345021"),
             peerId: { className: "PeerUser", userId: BigInt("8210345021") },
             isPrivate: true,
-            edit: async (opts: { text: string }) => { edits.push(opts.text); }
+            edit: async (opts: any) => { privateEditPayload = opts; edits.push(opts.text); }
         };
         const privateRes = await dispatchUserCommand(privateIdMsg, {} as any, identity, SpeedEngine.telemetry.nowNs());
         assert.equal(privateRes?.handled, true);
@@ -104,6 +110,10 @@ describe("Samosa Phase 6 Batch 1 — System, Menus, Login & Support Suite", () =
                 "👤 My ID: 8210345021"
             ].join("\n")
         );
+        assert.equal(privateEditPayload?.formattingEntities?.length, 1);
+        const privateCodeEnt = privateEditPayload.formattingEntities[0];
+        assert.equal(privateCodeEnt.className, "MessageEntityCode");
+        assert.equal(edits[2].slice(privateCodeEnt.offset, privateCodeEnt.offset + privateCodeEnt.length), "8210345021");
 
         // 3. Reply .id to another user message
         const replyIdMsg = {
