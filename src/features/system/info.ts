@@ -2,6 +2,72 @@ import { SpeedEngine } from "../../speed/engine";
 import { extractTelegramId, UserCommandPayload } from "../../telegram/types";
 import { UserAccounts } from "../../telegram/user/accounts";
 
+function isPrivateChatMessage(message: any): boolean {
+    if (typeof message?.isPrivate === "boolean") {
+        return message.isPrivate;
+    }
+    const peer = message?.peerId;
+    if (!peer) return false;
+    if (peer.className === "PeerUser") return true;
+    if (
+        typeof peer === "object" &&
+        "userId" in peer &&
+        peer.userId !== undefined &&
+        !("channelId" in peer) &&
+        !("chatId" in peer)
+    ) {
+        return true;
+    }
+    return false;
+}
+
+function resolveCurrentChatId(message: any, fallbackId: string): string {
+    if (message?.chatId !== undefined && message?.chatId !== null) {
+        const direct = extractTelegramId(message.chatId);
+        if (direct) return direct;
+    }
+
+    const peer = message?.peerId;
+    if (peer && typeof peer === "object") {
+        if (peer.channelId !== undefined && peer.channelId !== null) {
+            const raw = extractTelegramId(peer.channelId);
+            if (raw) return raw.startsWith("-") ? raw : `-100${raw}`;
+        }
+        if (peer.chatId !== undefined && peer.chatId !== null) {
+            const raw = extractTelegramId(peer.chatId);
+            if (raw) return raw.startsWith("-") ? raw : `-${raw}`;
+        }
+        if (peer.userId !== undefined && peer.userId !== null) {
+            const raw = extractTelegramId(peer.userId);
+            if (raw) return raw;
+        }
+    }
+
+    return extractTelegramId(peer) || fallbackId || "Unknown";
+}
+
+function resolveRepliedSenderName(sender: any, replied: any): string {
+    const candidates = [
+        sender?.firstName,
+        sender?.first_name,
+        sender?.title,
+        replied?.postAuthor,
+        sender?.username,
+        sender?.deleted ? "Deleted Account" : ""
+    ];
+
+    for (const candidate of candidates) {
+        if (typeof candidate === "string") {
+            const sanitized = candidate.replace(/[\r\n\t]+/g, " ").trim();
+            if (sanitized) {
+                return sanitized;
+            }
+        }
+    }
+
+    return "Anonymous";
+}
+
 export function registerSystemCommands(): void {
     SpeedEngine.registerCommand({
         name: ".ping",
@@ -9,7 +75,7 @@ export function registerSystemCommands(): void {
         requiredRole: "USER",
         description: "Measure command latency and verify active session",
         handler: async (ctx) => {
-            const { message, identity } = ctx.input.payload as UserCommandPayload;
+            const { message } = ctx.input.payload as UserCommandPayload;
             const elapsedMs = Math.max(
                 0.1,
                 Math.round(SpeedEngine.telemetry.elapsedMs(ctx.input.receivedAtNs) * 100) / 100
@@ -19,11 +85,12 @@ export function registerSystemCommands(): void {
                 if (typeof message.edit === "function") {
                     await message.edit({
                         text: [
-                            `🏓 **Pong!**`,
-                            `⏱️ **Processing:** \`${elapsedMs}ms\``,
-                            `👤 **Account:** \`${identity.userId}\``,
-                            `🚀 **Engine:** Samosa Runtime`
-                        ].join("\n")
+                            `🏓 Pong! ${elapsedMs} ms ⏱️`,
+                            `🚀 By: @TheSamosaBot`,
+                            `⚡ Fast. Smart. Reliable.`
+                        ].join("\n"),
+                        formattingEntities: [],
+                        parseMode: undefined
                     });
                 }
             });
@@ -34,31 +101,76 @@ export function registerSystemCommands(): void {
         name: ".id",
         mode: "INSTANT",
         requiredRole: "USER",
-        description: "Display chat ID, operator ID, and replied user ID",
+        description: "Display chat/user ID or replied user's first name and ID",
         handler: async (ctx) => {
-            const { message, identity } = ctx.input.payload as UserCommandPayload;
-            const chatId = extractTelegramId(message?.chatId || message?.peerId) || "Unknown";
+            const { message, client, identity } = ctx.input.payload as UserCommandPayload;
+            const hasReplyHeader = Boolean(
+                message?.replyTo?.replyToMsgId || message?.isReply
+            );
 
-            let replyLine = "";
-            if (message?.replyTo?.replyToMsgId && typeof message.getReplyMessage === "function") {
-                const replied: any = await ctx.timeTelegram(() =>
+            let replied: any = null;
+            if (hasReplyHeader && typeof message.getReplyMessage === "function") {
+                replied = await ctx.timeTelegram(() =>
                     message.getReplyMessage().catch(() => null)
                 );
-                if (replied) {
-                    const targetId = extractTelegramId(replied.senderId) || "Anonymous";
-                    replyLine = `\n🎯 **Replied User ID:** \`${targetId}\`\n🔹 **Replied Msg ID:** \`${replied.id}\``;
-                }
             }
+
+            const isStandaloneForumTopicPost = Boolean(
+                message?.replyTo?.forumTopic &&
+                !message?.replyTo?.replyToTopId &&
+                replied?.className === "MessageService"
+            );
+
+            if (hasReplyHeader && !isStandaloneForumTopicPost) {
+                let sender: any = replied?.sender || null;
+                if (!sender && replied && typeof replied.getSender === "function") {
+                    sender = await ctx.timeTelegram(() =>
+                        replied.getSender().catch(() => null)
+                    );
+                }
+                if (!sender && replied?.senderId && typeof client?.getEntity === "function") {
+                    sender = await ctx.timeTelegram(() =>
+                        client.getEntity(replied.senderId).catch(() => null)
+                    );
+                }
+
+                const targetFirstName = resolveRepliedSenderName(sender, replied);
+                const targetUserId =
+                    extractTelegramId(replied?.senderId) ||
+                    extractTelegramId(sender?.id) ||
+                    extractTelegramId(replied?.fromId) ||
+                    "Unknown";
+
+                await ctx.timeTelegram(async () => {
+                    if (typeof message.edit === "function") {
+                        await message.edit({
+                            text: [
+                                `I━━━━━━━━━━━━━`,
+                                `👤 ${targetFirstName} ID: ${targetUserId}`
+                            ].join("\n"),
+                            formattingEntities: [],
+                            parseMode: undefined
+                        });
+                    }
+                });
+                return;
+            }
+
+            const isPrivate = isPrivateChatMessage(message);
+            const myId = extractTelegramId(identity.userId) || "Unknown";
+            const chatId = resolveCurrentChatId(message, myId);
+            const chatLabel = isPrivate ? "Chat ID" : "Group ID";
 
             await ctx.timeTelegram(async () => {
                 if (typeof message.edit === "function") {
                     await message.edit({
                         text: [
-                            `🆔 **Samosa Identifier**`,
-                            `━━━━━━━━━━━━━━━━━━━━━`,
-                            `📍 **Chat ID:** \`${chatId}\``,
-                            `👤 **Your ID:** \`${identity.userId}\`${replyLine}`
-                        ].join("\n")
+                            `📍 ${chatLabel}: ${chatId}`,
+                            `I━━━━━━━━━━━━━`,
+                            `👤 My ID: ${myId}`
+                        ].join("\n"),
+                        formattingEntities: [],
+                        parseMode: undefined
                     });
                 }
             });

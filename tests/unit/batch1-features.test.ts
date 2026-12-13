@@ -48,24 +48,128 @@ describe("Samosa Phase 6 Batch 1 — System, Menus, Login & Support Suite", () =
         assert.ok(help.text.includes(".speed"));
     });
 
-    it("executes .ping, .id, and .speed commands and records telemetry", async () => {
+    it("executes .ping, .id (group, private, reply, anonymous), and .speed commands accurately", async () => {
         const edits: string[] = [];
-        const fakeMessage = {
+        const identity: SessionIdentity = { userId: "8210345021", firstName: "Syam", role: "USER", connectedAt: new Date() };
+
+        const pingMsg = {
             text: ".ping",
-            peerId: { userId: 4444 },
+            peerId: { userId: 8210345021 },
             edit: async (opts: { text: string }) => { edits.push(opts.text); }
         };
-        const identity: SessionIdentity = { userId: "4444", firstName: "Tester", role: "USER", connectedAt: new Date() };
-
-        const pingRes = await dispatchUserCommand(fakeMessage, {} as any, identity, SpeedEngine.telemetry.nowNs());
+        const pingRes = await dispatchUserCommand(pingMsg, {} as any, identity, SpeedEngine.telemetry.nowNs());
         assert.equal(pingRes?.handled, true);
-        assert.ok(edits[0]?.includes("Pong!"));
+        const pingLines = (edits[0] || "").split("\n");
+        assert.equal(pingLines.length, 3);
+        assert.match(pingLines[0], /^🏓 Pong! \d+(?:\.\d+)? ms ⏱️$/);
+        assert.equal(pingLines[1], "🚀 By: @TheSamosaBot");
+        assert.equal(pingLines[2], "⚡ Fast. Smart. Reliable.");
+        assert.ok(!edits[0].includes("8210345021"));
+        assert.ok(!edits[0].includes("Samosa Runtime"));
 
-        fakeMessage.text = ".speed";
-        const speedRes = await dispatchUserCommand(fakeMessage, {} as any, identity, SpeedEngine.telemetry.nowNs());
+        // 1. Standalone .id in a group
+        const groupIdMsg = {
+            text: ".id",
+            chatId: BigInt("-1003730228669"),
+            peerId: { className: "PeerChannel", channelId: BigInt("3730228669") },
+            isPrivate: false,
+            edit: async (opts: { text: string }) => { edits.push(opts.text); }
+        };
+        const groupRes = await dispatchUserCommand(groupIdMsg, {} as any, identity, SpeedEngine.telemetry.nowNs());
+        assert.equal(groupRes?.handled, true);
+        assert.equal(
+            edits[1],
+            [
+                "📍 Group ID: -1003730228669",
+                "I━━━━━━━━━━━━━",
+                "👤 My ID: 8210345021"
+            ].join("\n")
+        );
+
+        // 2. Standalone .id in a private chat
+        const privateIdMsg = {
+            text: ".id",
+            chatId: BigInt("8210345021"),
+            peerId: { className: "PeerUser", userId: BigInt("8210345021") },
+            isPrivate: true,
+            edit: async (opts: { text: string }) => { edits.push(opts.text); }
+        };
+        const privateRes = await dispatchUserCommand(privateIdMsg, {} as any, identity, SpeedEngine.telemetry.nowNs());
+        assert.equal(privateRes?.handled, true);
+        assert.equal(
+            edits[2],
+            [
+                "📍 Chat ID: 8210345021",
+                "I━━━━━━━━━━━━━",
+                "👤 My ID: 8210345021"
+            ].join("\n")
+        );
+
+        // 3. Reply .id to another user message
+        const replyIdMsg = {
+            text: ".id",
+            chatId: BigInt("-1003730228669"),
+            peerId: { className: "PeerChannel", channelId: BigInt("3730228669") },
+            isPrivate: false,
+            isReply: true,
+            replyTo: { replyToMsgId: 15440 },
+            getReplyMessage: async () => ({
+                id: 15440,
+                senderId: BigInt("6499754797"),
+                getSender: async () => ({
+                    id: BigInt("6499754797"),
+                    firstName: "ram"
+                })
+            }),
+            edit: async (opts: { text: string }) => { edits.push(opts.text); }
+        };
+        const replyRes = await dispatchUserCommand(replyIdMsg, {} as any, identity, SpeedEngine.telemetry.nowNs());
+        assert.equal(replyRes?.handled, true);
+        assert.equal(
+            edits[3],
+            [
+                "I━━━━━━━━━━━━━",
+                "👤 ram ID: 6499754797"
+            ].join("\n")
+        );
+        assert.ok(!edits[3].includes("8210345021"));
+        assert.ok(!edits[3].includes("-1003730228669"));
+        assert.ok(!edits[3].includes("15440"));
+
+        // 4. Reply .id to anonymous admin / inaccessible sender without crashing
+        const anonReplyMsg = {
+            text: ".id",
+            chatId: BigInt("-1003730228669"),
+            isPrivate: false,
+            isReply: true,
+            replyTo: { replyToMsgId: 15441 },
+            getReplyMessage: async () => ({
+                id: 15441,
+                senderId: undefined,
+                getSender: async () => null
+            }),
+            edit: async (opts: { text: string }) => { edits.push(opts.text); }
+        };
+        const anonRes = await dispatchUserCommand(anonReplyMsg, {} as any, identity, SpeedEngine.telemetry.nowNs());
+        assert.equal(anonRes?.handled, true);
+        assert.equal(
+            edits[4],
+            [
+                "I━━━━━━━━━━━━━",
+                "👤 Anonymous ID: Unknown"
+            ].join("\n")
+        );
+        assert.ok(!edits[4].includes("8210345021"));
+
+        const speedMsg = {
+            text: ".speed",
+            peerId: { userId: 8210345021 },
+            edit: async (opts: { text: string }) => { edits.push(opts.text); }
+        };
+        const speedRes = await dispatchUserCommand(speedMsg, {} as any, identity, SpeedEngine.telemetry.nowNs());
         assert.equal(speedRes?.handled, true);
-        assert.ok(edits[1]?.includes("Response Speed Telemetry"));
-        assert.ok(edits[1]?.includes(".ping"));
+        assert.ok(edits[5]?.includes("Response Speed Telemetry"));
+        assert.ok(edits[5]?.includes(".ping"));
     });
 
     it("verifies Main Menu 4-row layout without Report/Feedback and swapped Settings/Profile", async () => {
