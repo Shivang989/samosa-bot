@@ -142,14 +142,23 @@ export function registerSystemCommands(): void {
                     extractTelegramId(replied?.fromId) ||
                     "Unknown";
 
+                const replyPrefix = `I━━━━━━━━━━━━━\n👤 ${targetFirstName} ID: `;
+                const replyText = `${replyPrefix}${targetUserId}`;
+                const replyEntities: Api.TypeMessageEntity[] =
+                    targetUserId && targetUserId !== "Unknown"
+                        ? [
+                              new Api.MessageEntityCode({
+                                  offset: replyPrefix.length,
+                                  length: targetUserId.length
+                              })
+                          ]
+                        : [];
+
                 await ctx.timeTelegram(async () => {
                     if (typeof message.edit === "function") {
                         await message.edit({
-                            text: [
-                                `I━━━━━━━━━━━━━`,
-                                `👤 ${targetFirstName} ID: ${targetUserId}`
-                            ].join("\n"),
-                            formattingEntities: [],
+                            text: replyText,
+                            formattingEntities: replyEntities,
                             parseMode: undefined
                         });
                     }

@@ -115,8 +115,9 @@ describe("Samosa Phase 6 Batch 1 — System, Menus, Login & Support Suite", () =
         assert.equal(privateCodeEnt.className, "MessageEntityCode");
         assert.equal(edits[2].slice(privateCodeEnt.offset, privateCodeEnt.offset + privateCodeEnt.length), "8210345021");
 
-        // 3. Reply .id to another user message
-        const replyIdMsg = {
+        // 3. Reply .id to message with emoji in name + negative channel/supergroup ID
+        let replyEditPayload1: any = null;
+        const replyIdMsg1 = {
             text: ".id",
             chatId: BigInt("-1003730228669"),
             peerId: { className: "PeerChannel", channelId: BigInt("3730228669") },
@@ -125,28 +126,66 @@ describe("Samosa Phase 6 Batch 1 — System, Menus, Login & Support Suite", () =
             replyTo: { replyToMsgId: 15440 },
             getReplyMessage: async () => ({
                 id: 15440,
-                senderId: BigInt("6499754797"),
+                senderId: BigInt("-1001696759792"),
                 getSender: async () => ({
-                    id: BigInt("6499754797"),
-                    firstName: "ram"
+                    id: BigInt("1696759792"),
+                    title: "A ^ S I L E N T~L E T T E R 💌"
                 })
             }),
-            edit: async (opts: { text: string }) => { edits.push(opts.text); }
+            edit: async (opts: any) => { replyEditPayload1 = opts; edits.push(opts.text); }
         };
-        const replyRes = await dispatchUserCommand(replyIdMsg, {} as any, identity, SpeedEngine.telemetry.nowNs());
-        assert.equal(replyRes?.handled, true);
+        const replyRes1 = await dispatchUserCommand(replyIdMsg1, {} as any, identity, SpeedEngine.telemetry.nowNs());
+        assert.equal(replyRes1?.handled, true);
         assert.equal(
             edits[3],
             [
                 "I━━━━━━━━━━━━━",
-                "👤 ram ID: 6499754797"
+                "👤 A ^ S I L E N T~L E T T E R 💌 ID: -1001696759792"
             ].join("\n")
         );
+        assert.equal(replyEditPayload1?.formattingEntities?.length, 1);
+        const replyCodeEnt1 = replyEditPayload1.formattingEntities[0];
+        assert.equal(replyCodeEnt1.className, "MessageEntityCode");
+        assert.equal(edits[3].slice(replyCodeEnt1.offset, replyCodeEnt1.offset + replyCodeEnt1.length), "-1001696759792");
         assert.ok(!edits[3].includes("8210345021"));
         assert.ok(!edits[3].includes("-1003730228669"));
         assert.ok(!edits[3].includes("15440"));
 
-        // 4. Reply .id to anonymous admin / inaccessible sender without crashing
+        // 4. Reply .id to standard user message ("Rose")
+        let replyEditPayload2: any = null;
+        const replyIdMsg2 = {
+            text: ".id",
+            chatId: BigInt("-1003730228669"),
+            peerId: { className: "PeerChannel", channelId: BigInt("3730228669") },
+            isPrivate: false,
+            isReply: true,
+            replyTo: { replyToMsgId: 15442 },
+            getReplyMessage: async () => ({
+                id: 15442,
+                senderId: BigInt("609517172"),
+                getSender: async () => ({
+                    id: BigInt("609517172"),
+                    firstName: "Rose"
+                })
+            }),
+            edit: async (opts: any) => { replyEditPayload2 = opts; edits.push(opts.text); }
+        };
+        const replyRes2 = await dispatchUserCommand(replyIdMsg2, {} as any, identity, SpeedEngine.telemetry.nowNs());
+        assert.equal(replyRes2?.handled, true);
+        assert.equal(
+            edits[4],
+            [
+                "I━━━━━━━━━━━━━",
+                "👤 Rose ID: 609517172"
+            ].join("\n")
+        );
+        assert.equal(replyEditPayload2?.formattingEntities?.length, 1);
+        const replyCodeEnt2 = replyEditPayload2.formattingEntities[0];
+        assert.equal(replyCodeEnt2.className, "MessageEntityCode");
+        assert.equal(edits[4].slice(replyCodeEnt2.offset, replyCodeEnt2.offset + replyCodeEnt2.length), "609517172");
+
+        // 5. Reply .id to anonymous admin / inaccessible sender without crashing
+        let anonEditPayload: any = null;
         const anonReplyMsg = {
             text: ".id",
             chatId: BigInt("-1003730228669"),
@@ -158,18 +197,19 @@ describe("Samosa Phase 6 Batch 1 — System, Menus, Login & Support Suite", () =
                 senderId: undefined,
                 getSender: async () => null
             }),
-            edit: async (opts: { text: string }) => { edits.push(opts.text); }
+            edit: async (opts: any) => { anonEditPayload = opts; edits.push(opts.text); }
         };
         const anonRes = await dispatchUserCommand(anonReplyMsg, {} as any, identity, SpeedEngine.telemetry.nowNs());
         assert.equal(anonRes?.handled, true);
         assert.equal(
-            edits[4],
+            edits[5],
             [
                 "I━━━━━━━━━━━━━",
                 "👤 Anonymous ID: Unknown"
             ].join("\n")
         );
-        assert.ok(!edits[4].includes("8210345021"));
+        assert.equal(anonEditPayload?.formattingEntities?.length, 0);
+        assert.ok(!edits[5].includes("8210345021"));
 
         const speedMsg = {
             text: ".speed",
@@ -178,8 +218,8 @@ describe("Samosa Phase 6 Batch 1 — System, Menus, Login & Support Suite", () =
         };
         const speedRes = await dispatchUserCommand(speedMsg, {} as any, identity, SpeedEngine.telemetry.nowNs());
         assert.equal(speedRes?.handled, true);
-        assert.ok(edits[5]?.includes("Response Speed Telemetry"));
-        assert.ok(edits[5]?.includes(".ping"));
+        assert.ok(edits[6]?.includes("Response Speed Telemetry"));
+        assert.ok(edits[6]?.includes(".ping"));
     });
 
     it("verifies Main Menu 4-row layout without Report/Feedback and swapped Settings/Profile", async () => {
