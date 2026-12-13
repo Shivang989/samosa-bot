@@ -1,5 +1,6 @@
 import { Api, TelegramClient } from "telegram";
 import { Button } from "telegram/tl/custom/button";
+import { buildBotStartDeepLink, resolveBotUsername } from "../../telegram/bot/links";
 import { ButtonRouter } from "../../telegram/router/buttons";
 import { BotEvents } from "../../telegram/bot/events";
 import { UserAccounts } from "../../telegram/user/accounts";
@@ -114,8 +115,7 @@ export function buildHelpMenu(): ScreenOutput {
 }
 
 export function buildInviteMenu(userId: string, botUsername: string): ScreenOutput {
-    const cleanBot = botUsername.replace(/^@/, "");
-    const refLink = `https://t.me/${cleanBot}?start=ref_${userId}`;
+    const refLink = buildBotStartDeepLink(botUsername, `ref_${userId}`);
     const text = [
         `💎 **Samosa Referral & Invite Matrix**`,
         `━━━━━━━━━━━━━━━━━━━━━━━━━━━━━`,
@@ -171,7 +171,7 @@ export function buildSettingsMenu(userId: string): ScreenOutput {
 }
 
 export function buildMoreMenu(botUsername: string): ScreenOutput {
-    const cleanBot = botUsername.replace(/^@/, "");
+    const cleanBot = resolveBotUsername(botUsername);
     const text = [
         `🌐 **Samosa Platform Information**`,
         `━━━━━━━━━━━━━━━━━━━━━━━━━━━━━`,

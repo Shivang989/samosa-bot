@@ -9,12 +9,13 @@ import { logger } from "../../core/logger";
 import { PostgresStore } from "../../data/postgres/client";
 import { operationsPostgresRepo } from "../../data/postgres/repos/operations.repo";
 import { BotEvents } from "./events";
+import { resolveBotUsername, setRuntimeBotUsername } from "./links";
 
 const BOT_SESSION_CONFIG_KEY = "concierge_bot_session";
 
 class ConciergeBotManager {
     private client: TelegramClient | null = null;
-    private botUsername = "SamosaBot";
+    private botUsername = resolveBotUsername(ENV.BOT_USERNAME || "SamosaBot");
     private isStarting = false;
     private stopRequested = false;
 
@@ -103,6 +104,7 @@ class ConciergeBotManager {
                     const me: any = await candidate.getMe().catch(() => null);
                     if (me?.username) {
                         this.botUsername = String(me.username);
+                        setRuntimeBotUsername(this.botUsername);
                     }
 
                     await candidate.invoke(new Api.updates.GetState()).catch(() => {});

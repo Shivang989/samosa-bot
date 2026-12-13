@@ -12,6 +12,7 @@ export interface AppEnv {
     API_ID: number;
     API_HASH: string;
     BOT_TOKEN: string;
+    BOT_USERNAME: string;
     ENCRYPTION_KEY: string;
     OWNER_IDS: string[];
     MONGO_PRIMARY_URI: string;
@@ -96,6 +97,13 @@ export function loadEnv(): AppEnv {
         throw new Error("CONFIG_ERROR: 'API_HASH' appears invalid (too short).");
     }
 
+    const rawBotUsername = readTrimmed("BOT_USERNAME").replace(/^@+/, "");
+    if (rawBotUsername && !/^[A-Za-z][A-Za-z0-9_]{3,30}[A-Za-z0-9]$/.test(rawBotUsername)) {
+        throw new Error(
+            "CONFIG_ERROR: 'BOT_USERNAME' must be a valid Telegram bot username (5-32 alphanumeric/underscore characters, starting with a letter)."
+        );
+    }
+
     const botToken = requireEnv("BOT_TOKEN");
     if (!/^\d+:[A-Za-z0-9_-]{10,}$/.test(botToken)) {
         throw new Error("CONFIG_ERROR: 'BOT_TOKEN' must follow '<bot_id>:<secret>' format.");
@@ -176,6 +184,7 @@ export function loadEnv(): AppEnv {
         API_ID: apiId,
         API_HASH: apiHash,
         BOT_TOKEN: botToken,
+        BOT_USERNAME: rawBotUsername,
         ENCRYPTION_KEY: encryptionKey,
         OWNER_IDS: parseOwnerIds(),
         MONGO_PRIMARY_URI: mongoPrimary,

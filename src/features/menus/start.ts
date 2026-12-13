@@ -4,7 +4,10 @@ import { PostgresStore } from "../../data/postgres/client";
 import { BotEvents } from "../../telegram/bot/events";
 import { BotMessageContext } from "../../telegram/types";
 import { sendConfiguredDmStartResponse } from "../panel/dmui";
+import { handleGroupStart } from "./group-start";
 import { buildMainDashboard } from "./screens";
+
+export { handleGroupStart };
 
 async function recordReferralAttribution(userId: string, referrerId: string): Promise<void> {
     if (!referrerId || referrerId === userId || !/^\d+$/.test(referrerId)) {
@@ -35,19 +38,6 @@ async function recordReferralAttribution(userId: string, referrerId: string): Pr
                 { upsert: true }
             );
     } catch {}
-}
-
-export async function handleGroupStart(ctx: BotMessageContext): Promise<void> {
-    const name = (ctx.senderFirstName || "there").trim();
-    await ctx.bot
-        .sendMessage(ctx.replyTarget, {
-            message: `Hello, ${name}\nStart a DM to use all the features.`,
-            replyTo: ctx.message?.id
-        })
-        .catch((err: unknown) => {
-            const msg = err instanceof Error ? err.message : String(err);
-            logger.warn("menus_start", "group_start_failed", { message: msg });
-        });
 }
 
 export async function handleChannelStart(ctx: BotMessageContext): Promise<void> {

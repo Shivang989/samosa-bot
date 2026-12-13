@@ -9,10 +9,12 @@ process.env.ENCRYPTION_KEY =
 process.env.MONGO_PRIMARY_URI = process.env.MONGO_PRIMARY_URI || "mongodb://localhost:27017/samosa_test";
 
 import { Api } from "telegram";
-import { ENV } from "../../src/config/env";
+import { ENV, loadEnv } from "../../src/config/env";
 import { PostgresStore } from "../../src/data/postgres/client";
 import { operationsPostgresRepo } from "../../src/data/postgres/repos/operations.repo";
 import { registerAllFeatures } from "../../src/features/register";
+import { buildGroupStartResponse, toMathematicalMonospace } from "../../src/features/menus/group-start";
+import { setRuntimeBotUsername } from "../../src/telegram/bot/links";
 import { parseIstDateTimeToEpoch } from "../../src/features/tasks/scheduler";
 import { activeTagLoops } from "../../src/features/groups/moderation";
 import {
@@ -518,7 +520,11 @@ describe("Samosa Phase 6 Batch 3 — Group Moderation, Tasks & DM /start Message
             groupStartRec.bot
         );
         assert.equal(groupStartRec.sentFiles.length, 0);
-        assert.ok(groupStartRec.sentMessages[0]?.opts.message.includes("Start a DM to use all the features."));
+        assert.equal(
+            groupStartRec.sentMessages[0]?.opts.message,
+            toMathematicalMonospace("Hello, Bob 💕\n\nStart a DM to use all the features.")
+        );
+        assert.equal(groupStartRec.sentMessages[0]?.opts.formattingEntities?.[0]?.className, "MessageEntityBlockquote");
 
         const channelStartRec = makeBotRecorder();
         await BotEvents.handleMessageEvent(
@@ -610,5 +616,83 @@ describe("Samosa Phase 6 Batch 3 — Group Moderation, Tasks & DM /start Message
             (operationsPostgresRepo as any).getSystemConfig = origGet;
             (operationsPostgresRepo as any).setSystemConfig = origSet;
         }
+    });
+
+    it("renders Unicode monospace blockquote and Add / Start DM URL buttons for group /start while keeping DM /start isolated", async () => {
+        setRuntimeBotUsername("TheSamosaBot");
+
+        const groupRec = makeBotRecorder();
+        await BotEvents.handleMessageEvent(
+            {
+                message: {
+                    id: 91,
+                    text: "/start@TheSamosaBot",
+                    isGroup: true,
+                    peerId: { className: "PeerChat", chatId: "8801" },
+                    senderId: "7010",
+                    getSender: async () => ({ id: "7010", firstName: "Shivang {q}«Dev»" })
+                }
+            },
+            groupRec.bot
+        );
+
+        assert.equal(groupRec.sentMessages.length, 1);
+        const sent = groupRec.sentMessages[0];
+        const expectedText = toMathematicalMonospace("Hello, Shivang Dev 💕\n\nStart a DM to use all the features.");
+        assert.equal(sent.opts.message, expectedText);
+        assert.ok(!sent.opts.message.includes("«"));
+        assert.ok(!sent.opts.message.includes("»"));
+        assert.ok(!sent.opts.message.includes("{q}"));
+        assert.equal(sent.opts.replyTo, 91);
+
+        // Must render inside Telegram MessageEntityBlockquote spanning the full text
+        assert.equal(sent.opts.formattingEntities?.length, 1);
+        assert.equal(sent.opts.formattingEntities[0].className, "MessageEntityBlockquote");
+        assert.equal(sent.opts.formattingEntities[0].offset, 0);
+        assert.equal(sent.opts.formattingEntities[0].length, expectedText.length);
+
+        // Exactly one row with two functional URL buttons: [➕ Add] [💬 Start DM]
+        const rows = sent.opts.buttons;
+        assert.equal(rows.length, 1);
+        assert.equal(rows[0].length, 2);
+        const addBtn = rows[0][0].button ?? rows[0][0];
+        const dmBtn = rows[0][1].button ?? rows[0][1];
+        assert.equal(addBtn.text, "➕ Add");
+        assert.equal(addBtn.url, "https://t.me/TheSamosaBot?startgroup=true");
+        assert.ok(!String(addBtn.url).includes("admin="));
+        assert.equal(dmBtn.text, "💬 Start DM");
+        assert.equal(dmBtn.url, "https://t.me/TheSamosaBot?start=start");
+
+        // Startup BOT_USERNAME validation rejects malformed usernames and falls back safely
+        const prevBotUser = process.env.BOT_USERNAME;
+        try {
+            process.env.BOT_USERNAME = "bad username!";
+            assert.throws(() => loadEnv(), /CONFIG_ERROR: 'BOT_USERNAME'/);
+        } finally {
+            if (prevBotUser === undefined) delete process.env.BOT_USERNAME;
+            else process.env.BOT_USERNAME = prevBotUser;
+        }
+
+        const fallbackBuilt = buildGroupStartResponse({ firstName: "Aarav", botUsername: "invalid@@" });
+        assert.equal(fallbackBuilt.buttons[0][0].url, "https://t.me/TheSamosaBot?startgroup=true");
+        assert.equal(fallbackBuilt.buttons[0][1].url, "https://t.me/TheSamosaBot?start=start");
+
+        // Repeated group /start does not mutate or create DM /start configuration
+        const beforeDmCfg = await getDmStartConfig();
+        await BotEvents.handleMessageEvent(
+            {
+                message: {
+                    id: 92,
+                    text: "/start",
+                    isGroup: true,
+                    peerId: { className: "PeerChat", chatId: "8801" },
+                    senderId: "7010",
+                    getSender: async () => ({ id: "7010", firstName: "Shivang" })
+                }
+            },
+            groupRec.bot
+        );
+        const afterDmCfg = await getDmStartConfig();
+        assert.deepEqual(afterDmCfg, beforeDmCfg);
     });
 });
