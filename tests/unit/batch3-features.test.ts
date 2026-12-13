@@ -13,7 +13,7 @@ import { ENV, loadEnv } from "../../src/config/env";
 import { PostgresStore } from "../../src/data/postgres/client";
 import { operationsPostgresRepo } from "../../src/data/postgres/repos/operations.repo";
 import { registerAllFeatures } from "../../src/features/register";
-import { buildGroupStartResponse, toMathematicalMonospace } from "../../src/features/menus/group-start";
+import { buildGroupStartResponse, toGroupStartStylizedText } from "../../src/features/menus/group-start";
 import { setRuntimeBotUsername } from "../../src/telegram/bot/links";
 import { parseIstDateTimeToEpoch } from "../../src/features/tasks/scheduler";
 import { activeTagLoops } from "../../src/features/groups/moderation";
@@ -522,7 +522,7 @@ describe("Samosa Phase 6 Batch 3 — Group Moderation, Tasks & DM /start Message
         assert.equal(groupStartRec.sentFiles.length, 0);
         assert.equal(
             groupStartRec.sentMessages[0]?.opts.message,
-            toMathematicalMonospace("Hello, Bob 💕\n\nStart a DM to use all the features.")
+            "𝙷𝖾ᥣᥣⱺ, 𝙱ⱺ𝖻 💕\n\n𝚂𝗍α𝗋𝗍 α 𝙳𝙼 𝗍ⱺ υ𝗌𝖾 αᥣᥣ 𝗍ɦ𝖾 𝖿𝖾α𝗍υ𝗋𝖾𝗌."
         );
         assert.equal(groupStartRec.sentMessages[0]?.opts.formattingEntities?.[0]?.className, "MessageEntityBlockquote");
 
@@ -618,7 +618,7 @@ describe("Samosa Phase 6 Batch 3 — Group Moderation, Tasks & DM /start Message
         }
     });
 
-    it("renders Unicode monospace blockquote and Add / Start DM URL buttons for group /start while keeping DM /start isolated", async () => {
+    it("renders exact mixed Unicode blockquote and Add / Start URL buttons for group /start while keeping DM /start isolated", async () => {
         setRuntimeBotUsername("TheSamosaBot");
 
         const groupRec = makeBotRecorder();
@@ -630,7 +630,7 @@ describe("Samosa Phase 6 Batch 3 — Group Moderation, Tasks & DM /start Message
                     isGroup: true,
                     peerId: { className: "PeerChat", chatId: "8801" },
                     senderId: "7010",
-                    getSender: async () => ({ id: "7010", firstName: "Shivang {q}«Dev»" })
+                    getSender: async () => ({ id: "7010", firstName: "Gaurantee {q}«»" })
                 }
             },
             groupRec.bot
@@ -638,7 +638,8 @@ describe("Samosa Phase 6 Batch 3 — Group Moderation, Tasks & DM /start Message
 
         assert.equal(groupRec.sentMessages.length, 1);
         const sent = groupRec.sentMessages[0];
-        const expectedText = toMathematicalMonospace("Hello, Shivang Dev 💕\n\nStart a DM to use all the features.");
+        const expectedText = "𝙷𝖾ᥣᥣⱺ, 𝙶αυ𝗋α𐓣𝗍𝖾𝖾 💕\n\n𝚂𝗍α𝗋𝗍 α 𝙳𝙼 𝗍ⱺ υ𝗌𝖾 αᥣᥣ 𝗍ɦ𝖾 𝖿𝖾α𝗍υ𝗋𝖾𝗌.";
+        assert.equal(toGroupStartStylizedText("Gaurantee"), "𝙶αυ𝗋α𐓣𝗍𝖾𝖾");
         assert.equal(sent.opts.message, expectedText);
         assert.ok(!sent.opts.message.includes("«"));
         assert.ok(!sent.opts.message.includes("»"));
@@ -660,7 +661,7 @@ describe("Samosa Phase 6 Batch 3 — Group Moderation, Tasks & DM /start Message
         assert.equal(addBtn.text, "➕ Add");
         assert.equal(addBtn.url, "https://t.me/TheSamosaBot?startgroup=true");
         assert.ok(!String(addBtn.url).includes("admin="));
-        assert.equal(dmBtn.text, "💬 Start DM");
+        assert.equal(dmBtn.text, "💬 Start");
         assert.equal(dmBtn.url, "https://t.me/TheSamosaBot?start=start");
 
         // Startup BOT_USERNAME validation rejects malformed usernames and falls back safely

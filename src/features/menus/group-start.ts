@@ -8,19 +8,52 @@ import {
 } from "../../telegram/bot/links";
 import { BotMessageContext } from "../../telegram/types";
 
+export const GROUP_START_GREETING_PREFIX = "𝙷𝖾ᥣᥣⱺ, ";
+export const GROUP_START_GREETING_SUFFIX = " 💕";
+export const GROUP_START_SECOND_LINE = "𝚂𝗍α𝗋𝗍 α 𝙳𝙼 𝗍ⱺ υ𝗌𝖾 αᥣᥣ 𝗍ɦ𝖾 𝖿𝖾α𝗍υ𝗋𝖾𝗌.";
+
 export const GROUP_START_TEMPLATE = [
-    "Hello, {first_name} 💕",
+    `${GROUP_START_GREETING_PREFIX}{first_name}${GROUP_START_GREETING_SUFFIX}`,
     "",
-    "Start a DM to use all the features."
+    GROUP_START_SECOND_LINE
 ].join("\n");
 
 const MAX_FIRST_NAME_LENGTH = 64;
 
+const LOWERCASE_STYLED_MAP: Record<string, string> = {
+    a: "α",
+    b: "𝖻",
+    c: "𝖼",
+    d: "𝖽",
+    e: "𝖾",
+    f: "𝖿",
+    g: "𝗀",
+    h: "ɦ",
+    i: "𝗂",
+    j: "𝗃",
+    k: "𝗄",
+    l: "ᥣ",
+    m: "𝗆",
+    n: "𐓣",
+    o: "ⱺ",
+    p: "𝗉",
+    q: "𝗊",
+    r: "𝗋",
+    s: "𝗌",
+    t: "𝗍",
+    u: "υ",
+    v: "𝗏",
+    w: "𝗐",
+    x: "𝗑",
+    y: "𝗒",
+    z: "𝗓"
+};
+
 /**
- * Converts ASCII letters (A-Z, a-z) and digits (0-9) into Unicode
- * Mathematical Monospace characters while preserving emojis and non-Latin scripts.
+ * Converts ASCII letters and digits into the exact mixed Unicode typography
+ * used for Group /start while preserving emojis and non-Latin scripts.
  */
-export function toMathematicalMonospace(input: string): string {
+export function toGroupStartStylizedText(input: string): string {
     let out = "";
     for (const char of input) {
         const code = char.codePointAt(0);
@@ -29,7 +62,7 @@ export function toMathematicalMonospace(input: string): string {
         if (code >= 0x41 && code <= 0x5a) {
             out += String.fromCodePoint(0x1d670 + (code - 0x41));
         } else if (code >= 0x61 && code <= 0x7a) {
-            out += String.fromCodePoint(0x1d68a + (code - 0x61));
+            out += LOWERCASE_STYLED_MAP[char] || String.fromCodePoint(0x1d5ba + (code - 0x61));
         } else if (code >= 0x30 && code <= 0x39) {
             out += String.fromCodePoint(0x1d7f6 + (code - 0x30));
         } else {
@@ -73,8 +106,8 @@ export function buildGroupStartResponse(params: {
     botUsername?: string;
 }): GroupStartScreen {
     const safeName = sanitizeGroupStartFirstName(params.firstName);
-    const renderedPlain = GROUP_START_TEMPLATE.replace("{first_name}", safeName);
-    const text = toMathematicalMonospace(renderedPlain);
+    const stylizedName = toGroupStartStylizedText(safeName);
+    const text = GROUP_START_TEMPLATE.replace("{first_name}", stylizedName);
 
     const entities: Api.TypeMessageEntity[] =
         text.length > 0 ? [new Api.MessageEntityBlockquote({ offset: 0, length: text.length })] : [];
@@ -83,7 +116,7 @@ export function buildGroupStartResponse(params: {
     const buttons = [
         [
             Button.url("➕ Add", buildBotAddToGroupDeepLink(username, "true")),
-            Button.url("💬 Start DM", buildBotStartDeepLink(username, "start"))
+            Button.url("💬 Start", buildBotStartDeepLink(username, "start"))
         ]
     ];
 
